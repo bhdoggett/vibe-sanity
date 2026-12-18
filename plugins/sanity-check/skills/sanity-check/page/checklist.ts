@@ -1,0 +1,798 @@
+/**
+ * sanity-check — turn a markdown manual-test checklist into one
+ * self-contained HTML page with checkboxes, so a human can tick tests off in
+ * a browser while they work through them.
+ *
+ * Input markdown:
+ *
+ *   # Title                     page title (first H1)
+ *   Any paragraph               intro text, shown under the title
+ *   ## Section                  a group of tests
+ *   - Test step                 a checkbox
+ *     - Detail                  a nested checkbox under the one above
+ *   Plain line in a section     a note shown above the section's tests
+ *
+ * `- [ ]` and `- [x]` prefixes are accepted and the box state ignored. Inline
+ * `code`, **bold** and [links](url) are rendered; everything else is escaped.
+ *
+ * An optional results file records tests Claude ran itself: each matched item
+ * shows a "Claude: pass/fail/skip" badge with Claude's note, and a pass starts
+ * ticked. Your own ticks and notes override it. A result can also carry
+ * `evidence` (an HTTP request and response, shown in a collapsible block) and
+ * a `gif` (a recording of a browser test, linked and previewable inline).
+ *
+ * A result's status is pass, fail, skip or covered. "covered" means automated
+ * tests cover the item but nobody has seen it work in the real app: it shows a
+ * "Covered by tests" badge and, unlike a pass, starts unticked, so a person
+ * still checks it.
+ *
+ * Each test can be ticked, marked as a problem (tested, and something is
+ * wrong), marked skipped (not tested, on purpose) or given a note. The page
+ * keeps that in localStorage, keyed by the title, so a reload keeps progress.
+ * "Hide completed" and "Hide skipped" filter them out. "Copy results" puts a
+ * markdown summary on the clipboard, problems first, ready to paste into a PR.
+ *
+ * `serve` serves the same page from a local server instead of a file. Every
+ * tick and note is saved to a results file (JSON and markdown) next to the
+ * checklist as it changes, so Claude can read them, and "Done — send to
+ * Claude" ends the method, so a run in the background reports back by itself.
+ */
+import { readFileSync } from "node:fs";
+
+export interface AgentResult {
+  status: "pass" | "fail" | "skip" | "covered";
+  note: string;
+  evidence?: string;
+  gif?: string;
+  video?: string;
+}
+
+export interface Item {
+  text: string;
+  children: Item[];
+  agent?: AgentResult;
+}
+
+export interface Section {
+  heading: string;
+  notes: string[];
+  items: Item[];
+}
+
+export interface Checklist {
+  title: string;
+  intro: string[];
+  sections: Section[];
+}
+
+const BULLET = /^(\s*)[-*]\s+(?:\[[ xX]\]\s+)?(.*)$/;
+
+export function parseChecklist(markdown: string): Checklist {
+  const list: Checklist = { title: "Test checklist", intro: [], sections: [] };
+  let section: Section | undefined;
+  let titleSeen = false;
+  // Each entry is the item at one indent depth, so a deeper bullet nests
+  // under the nearest shallower one.
+  let stack: { indent: number; item: Item }[] = [];
+
+  for (const raw of markdown.split("\n")) {
+    const line = raw.replace(/\s+$/, "");
+    if (!line.trim()) {
+      continue;
+    }
+    const h1 = line.match(/^#\s+(.*)$/);
+    if (h1 && !titleSeen) {
+      list.title = h1[1].trim();
+      titleSeen = true;
+      continue;
+    }
+    const h2 = line.match(/^#{2,6}\s+(.*)$/);
+    if (h2) {
+      section = { heading: h2[1].trim(), notes: [], items: [] };
+      list.sections.push(section);
+      stack = [];
+      continue;
+    }
+    const bullet = line.match(BULLET);
+    if (bullet) {
+      if (!section) {
+        section = { heading: "Tests", notes: [], items: [] };
+        list.sections.push(section);
+      }
+      const indent = bullet[1].replace(/\t/g, "  ").length;
+      const item: Item = { text: bullet[2].trim(), children: [] };
+      while (stack.length && stack[stack.length - 1].indent >= indent) {
+        stack.pop();
+      }
+      const parent = stack[stack.length - 1];
+      (parent ? parent.item.children : section.items).push(item);
+      stack.push({ indent, item });
+      continue;
+    }
+    // A plain line indented under a bullet continues that bullet's text.
+    const last = stack[stack.length - 1];
+    if (last && /^\s+/.test(line)) {
+      last.item.text += ` ${line.trim()}`;
+      continue;
+    }
+    stack = [];
+    (section ? section.notes : list.intro).push(line.trim());
+  }
+  return list;
+}
+
+export function countItems(items: Item[]): number {
+  return items.reduce((n, i) => n + 1 + countItems(i.children), 0);
+}
+
+function allItems(list: Checklist): Item[] {
+  const out: Item[] = [];
+  const walk = (items: Item[]) =>
+    items.forEach((i) => {
+      out.push(i);
+      walk(i.children);
+    });
+  list.sections.forEach((s) => walk(s.items));
+  return out;
+}
+
+/** One test as the page tracks it: its id is the page's data-id. */
+export interface IndexedItem {
+  id: string;
+  section: string;
+  text: string;
+  depth: number;
+  agent?: AgentResult;
+}
+
+/** Every test in page order, with the ids the page stores progress under. */
+export function itemIndex(list: Checklist): IndexedItem[] {
+  const out: IndexedItem[] = [];
+  const walk = (items: Item[], prefix: string, section: string, depth: number) =>
+    items.forEach((item, i) => {
+      const id = `${prefix}.${i}`;
+      out.push({ id, section, text: item.text, depth, agent: item.agent });
+      walk(item.children, id, section, depth + 1);
+    });
+  list.sections.forEach((s, i) => walk(s.items, String(i), s.heading, 0));
+  return out;
+}
+
+/** What the page saves per test id. */
+export type PageState = Record<string, { done?: boolean; skipped?: boolean; problem?: boolean; note?: string }>;
+
+/** The page's saved state, or null when it is not one. */
+export function parsePageState(raw: unknown): PageState | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  for (const v of Object.values(raw)) {
+    if (!v || typeof v !== "object") return null;
+    const { done, skipped, problem, note } = v as Record<string, unknown>;
+    if ([done, skipped, problem].some((b) => b !== undefined && typeof b !== "boolean")) return null;
+    if (note !== undefined && typeof note !== "string") return null;
+  }
+  return raw as PageState;
+}
+
+export type Outcome = "done" | "problem" | "skipped" | "open";
+
+export interface ResultsSummary {
+  title: string;
+  /** Who ran the tests the results file credits. */
+  agent: string;
+  counts: Record<Outcome, number>;
+  items: {
+    id: string;
+    section: string;
+    text: string;
+    outcome: Outcome;
+    note: string;
+    agent?: { status: AgentResult["status"]; note: string };
+  }[];
+}
+
+/**
+ * The person's results, for the agent to read. A test with no saved state
+ * falls back to what the page starts it at: ticked for the agent's pass,
+ * skipped for its skip, otherwise open.
+ */
+export function summarize(list: Checklist, state: PageState, agent = "Agent"): ResultsSummary {
+  const counts: Record<Outcome, number> = { done: 0, problem: 0, skipped: 0, open: 0 };
+  const items = itemIndex(list).map((it) => {
+    const st = state[it.id];
+    const outcome: Outcome = st
+      ? st.problem ? "problem" : st.done ? "done" : st.skipped ? "skipped" : "open"
+      : it.agent?.status === "pass" ? "done" : it.agent?.status === "skip" ? "skipped" : "open";
+    counts[outcome]++;
+    return {
+      id: it.id,
+      section: it.section,
+      text: it.text,
+      outcome,
+      note: st?.note?.trim() ?? "",
+      ...(it.agent ? { agent: { status: it.agent.status, note: it.agent.note } } : {}),
+    };
+  });
+  return { title: list.title, agent, counts, items };
+}
+
+/** The same results as markdown, problems first, then every test by section. */
+export function summaryMarkdown(sum: ResultsSummary): string {
+  const c = sum.counts;
+  const lines = [
+    `## ${sum.title}`,
+    "",
+    `${c.done} done, ${c.problem} problems, ${c.skipped} skipped, ${c.open} not done yet`,
+    "",
+  ];
+  const problems = sum.items.filter((i) => i.outcome === "problem");
+  if (problems.length) {
+    lines.push("### Problems");
+    for (const p of problems) lines.push(`- ${p.text}${p.note ? `\n  > ${p.note.replace(/\n/g, " ")}` : ""}`);
+    lines.push("");
+  }
+  let section = "";
+  for (const i of sum.items) {
+    if (i.section !== section) {
+      section = i.section;
+      lines.push(`### ${section}`);
+    }
+    const mark = i.outcome === "done" ? "x" : " ";
+    const tag = i.outcome === "problem" ? " (problem)" : i.outcome === "skipped" ? " (skipped)" : "";
+    lines.push(`- [${mark}] ${i.text}${tag}`);
+    if (i.agent) lines.push(`  > ${sum.agent} (${i.agent.status}): ${i.agent.note}`);
+    if (i.note) lines.push(`  > ${i.note.replace(/\n/g, " ")}`);
+  }
+  return lines.join("\n") + "\n";
+}
+
+export interface ResultEntry {
+  /** Case-insensitive text that appears in exactly one checklist item. */
+  match: string;
+  /** pass: seen working; fail: seen broken; skip: not run; covered: automated tests only. */
+  status: AgentResult["status"];
+  note: string;
+  /** What proves it, e.g. the HTTP request and response of a backend test. */
+  evidence?: string;
+  /** Recording of a browser test; ~ and paths relative to the results file resolve. */
+  gif?: string;
+  /** The same recording as a video (mp4), resolved like gif. */
+  video?: string;
+}
+
+const STATUSES = ["pass", "fail", "skip", "covered"];
+
+/** A results file's entries, checked; a bad entry throws with its position. */
+export function parseResults(raw: unknown): ResultEntry[] {
+  if (!Array.isArray(raw)) throw new Error("Results must be a JSON array");
+  return raw.map((r, i) => {
+    const bad = (why: string) => new Error(`Result ${i}: ${why}`);
+    if (!r || typeof r !== "object") throw bad("not an object");
+    if (typeof r.match !== "string" || !r.match) throw bad("match must be non-empty text");
+    if (!STATUSES.includes(r.status)) throw bad(`status must be one of ${STATUSES.join(", ")}`);
+    for (const key of ["note", "evidence", "gif", "video"]) {
+      if (r[key] !== undefined && typeof r[key] !== "string") throw bad(`${key} must be text`);
+    }
+    return { ...r, note: r.note ?? "" };
+  });
+}
+
+/**
+ * Attach results from an automated run to the items they name. Each entry
+ * must match exactly one item, so a vague match fails loudly instead of
+ * ticking the wrong test.
+ */
+export function applyResults(list: Checklist, results: ResultEntry[]): void {
+  const items = allItems(list);
+  const problems: string[] = [];
+  for (const r of results) {
+    const needle = r.match.toLowerCase();
+    const hits = items.filter((i) => i.text.toLowerCase().includes(needle));
+    if (hits.length !== 1) {
+      problems.push(`"${r.match}" matched ${hits.length} items`);
+      continue;
+    }
+    hits[0].agent = {
+      status: r.status,
+      note: r.note,
+      evidence: r.evidence,
+      gif: r.gif,
+      video: r.video,
+    };
+  }
+  if (problems.length) {
+    throw new Error(`Results must each match one item: ${problems.join("; ")}`);
+  }
+}
+
+export function resolvePath(
+  path: string,
+  baseDir: string,
+  home: string,
+): string {
+  if (path.startsWith("~/")) {
+    return `${home}/${path.slice(2)}`;
+  }
+  return path.startsWith("/") ? path : `${baseDir}/${path}`;
+}
+
+function fileUrl(path: string): string {
+  return `file://${path.split("/").map(encodeURIComponent).join("/")}`;
+}
+
+/** Where the page loads a recording from: a file URL in a saved page, the server's own path when served. */
+export type MediaUrl = (path: string) => string;
+
+// The page's styles live beside this file, so they can be edited as CSS.
+const PAGE_CSS = readFileSync(new URL("./page.css", import.meta.url), "utf8");
+
+interface RenderContext {
+  media: MediaUrl;
+  /** Who ran the tests, as the badges and the Done button name them. */
+  agent: string;
+}
+
+function renderAgent(result: AgentResult, ctx: RenderContext): string {
+  const { media } = ctx;
+  const evidence = result.evidence
+    ? `<details><summary>evidence</summary><pre>${escapeHtml(result.evidence)}</pre></details>`
+    : "";
+  // The GIF is linked, not embedded, so the page stays small; the preview
+  // loads only when opened.
+  // A video, when there is one, is shown in place of the GIF: it can be
+  // paused and scrubbed, which a reviewer needs to see a quick step.
+  // Served, each recording gets a copy button: the server puts the file itself
+  // on the clipboard, since a browser can only copy text and PNG images.
+  const link = (path: string) => {
+    const url = escapeHtml(media(path));
+    const copy = url.startsWith("/media/")
+      ? ` <button type="button" class="copy-media" data-src="${url}">copy</button>`
+      : "";
+    return `<a href="${url}" target="_blank">${escapeHtml(path)}</a>${copy}`;
+  };
+  const recording = result.video
+    ? `<details><summary>recording</summary><video controls preload="none" src="${
+      escapeHtml(media(result.video))
+    }"></video><div class="media-link">${link(result.video)}</div>${
+      result.gif ? `<div class="media-link">${link(result.gif)}</div>` : ""
+    }</details>`
+    : result.gif
+    ? `<details><summary>recording</summary><img loading="lazy" src="${
+      escapeHtml(media(result.gif))
+    }" alt="Recording of this test"><div class="media-link">${link(result.gif)}</div></details>`
+    : "";
+  const badge = result.status === "covered" ? "Covered by tests" : `${escapeHtml(ctx.agent)}: ${result.status}`;
+  return `<div class="agent agent-${result.status}"><span class="badge">${badge}</span> ${
+    escapeHtml(result.note)
+  }${evidence}${recording}</div>`;
+}
+
+function renderItems(items: Item[], prefix: string, ctx: RenderContext): string {
+  if (!items.length) {
+    return "";
+  }
+  const rows = items.map((item, i) => {
+    const id = `${prefix}.${i}`;
+    const a = item.agent;
+    // Progress is stored by id; data-text carries the raw markdown for the
+    // copied summary.
+    const data = [
+      `data-id="${id}"`,
+      `data-text="${escapeHtml(item.text)}"`,
+      a ? `data-agent="${a.status}" data-agent-note="${escapeHtml(a.note)}"` : "",
+      a?.gif ? `data-agent-gif="${escapeHtml(a.gif)}"` : "",
+      a?.video ? `data-agent-video="${escapeHtml(a.video)}"` : "",
+    ].filter(Boolean).join(" ");
+    // A test with steps under it folds them away.
+    const fold = item.children.length
+      ? `<button type="button" class="fold" aria-expanded="true" aria-label="Show or hide steps"><i class="chev"></i></button>`
+      : `<span class="fold-spacer"></span>`;
+    const steps = item.children.length
+      ? `<span class="steps">${countItems(item.children)} steps</span>`
+      : "";
+    return `<li ${data}>
+  <div class="row">
+    ${fold}
+    <label><input type="checkbox"><span>${inline(item.text)}${steps}</span></label>
+    <div class="actions">
+      <button type="button" class="problem-toggle" title="Tested, and something is wrong: say what in the note">Problem</button>
+      <button type="button" class="skip-toggle" title="Not tested, on purpose">Skip</button>
+      <button type="button" class="note-toggle" title="Add a note">Note</button>
+    </div>
+  </div>
+  ${a ? renderAgent(a, ctx) : ""}
+  <textarea class="note" placeholder="What you saw: ids, steps, anything odd" hidden></textarea>
+  ${renderItems(item.children, id, ctx)}
+</li>`;
+  });
+  return `<ul>${rows.join("\n")}</ul>`;
+}
+
+/**
+ * The page. `served` is for `serve`: the page then loads and saves its state
+ * through the local server, and offers "Done — send to <agent>".
+ */
+export function renderHtml(
+  list: Checklist,
+  opts: { served?: boolean; media?: MediaUrl; agent?: string } = {},
+): string {
+  const served = !!opts.served;
+  const ctx: RenderContext = { media: opts.media ?? fileUrl, agent: opts.agent || "Claude" };
+  const intro = list.intro.map((p) => `<p>${inline(p)}</p>`).join("\n");
+  const sections = list.sections.map((s, i) =>
+    `<section data-heading="${escapeHtml(s.heading)}" data-index="${i}">
+<button type="button" class="section-head" aria-expanded="true">
+  <i class="chev"></i><h2>${inline(s.heading)}</h2>
+  <span class="count"></span><span class="mini"><i></i></span>
+</button>
+<div class="section-body">
+${s.notes.map((n) => `<p class="section-note">${inline(n)}</p>`).join("\n")}
+${renderItems(s.items, String(i), ctx)}
+</div>
+</section>`
+  ).join("\n");
+  const agent = escapeHtml(ctx.agent);
+
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${escapeHtml(list.title)}</title>
+<style>
+${PAGE_CSS}
+</style>
+</head>
+<body>
+<header>
+  <div class="head">
+    <div class="title-row">
+      <h1>${inline(list.title)}</h1>
+      <span class="tally" id="summary"></span>
+    </div>
+    <div class="strip" id="progress" role="group" aria-label="Progress: one block per test, select one to go to it"></div>
+    <div class="strip-label" id="strip-label"></div>
+    <div class="tools">
+      <button type="button" class="toggle" id="hide-done" aria-pressed="false">Hide completed</button>
+      <button type="button" class="toggle" id="hide-skipped" aria-pressed="false">Hide skipped</button>
+      <button type="button" id="fold-all">Collapse all</button>
+      <span class="spacer"></span>
+      <button type="button" id="copy">Copy results</button>
+      <button type="button" id="reset">Reset</button>
+      ${served ? `<span id="saved"></span><button type="button" id="finish">Done — send to ${agent}</button>` : ""}
+    </div>
+  </div>
+</header>
+<main>
+<div class="intro">
+${intro}
+</div>
+${sections}
+</main>
+<script>
+(async () => {
+  const KEY = 'sanity-check:' + ${JSON.stringify(list.title)};
+  const SERVED = ${served ? "true" : "false"};
+  const AGENT = ${JSON.stringify(ctx.agent)};
+  const state = JSON.parse(localStorage.getItem(KEY) || '{}');
+  // Served, the file the server keeps is the record: it wins over this browser's copy.
+  if (SERVED) {
+    try {
+      const r = await fetch('/state');
+      if (r.ok) {
+        const remote = await r.json();
+        if (remote && Object.keys(remote).length) {
+          for (const k of Object.keys(state)) delete state[k];
+          Object.assign(state, remote);
+        }
+      }
+    } catch (e) { /* the server is gone; carry on with this browser's copy */ }
+  }
+  const items = [...document.querySelectorAll('li[data-id]')];
+  const sectionsEl = [...document.querySelectorAll('section')];
+  const savedLabel = document.getElementById('saved');
+  let pending = null;
+  // Sent a moment after the last change, so typing a note is one save, not one per key.
+  const push = () => fetch('/state', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(state) })
+    .then((r) => { savedLabel.textContent = r.ok ? 'Saved' : 'Not saved'; })
+    .catch(() => { savedLabel.textContent = 'Not saved: the server has stopped'; });
+  const save = () => {
+    localStorage.setItem(KEY, JSON.stringify(state));
+    if (!SERVED) return;
+    savedLabel.textContent = 'Saving…';
+    clearTimeout(pending);
+    pending = setTimeout(push, 400);
+  };
+
+  // What is folded shut: sections by index, tests by id. Kept per checklist.
+  const folds = JSON.parse(localStorage.getItem(KEY + ':folds') || '{}');
+  const setFold = (el, key, shut) => {
+    el.classList.toggle('folded', shut);
+    const btn = el.matches('section') ? el.querySelector(':scope > .section-head') : el.querySelector(':scope > .row .fold');
+    btn.setAttribute('aria-expanded', String(!shut));
+    if (shut) folds[key] = true; else delete folds[key];
+    localStorage.setItem(KEY + ':folds', JSON.stringify(folds));
+  };
+  for (const s of sectionsEl) {
+    const key = 's' + s.dataset.index;
+    setFold(s, key, !!folds[key]);
+    s.querySelector(':scope > .section-head').addEventListener('click', () => setFold(s, key, !s.classList.contains('folded')));
+  }
+  for (const li of items) {
+    const btn = li.querySelector(':scope > .row .fold');
+    if (!btn) continue;
+    setFold(li, li.dataset.id, !!folds[li.dataset.id]);
+    btn.addEventListener('click', () => setFold(li, li.dataset.id, !li.classList.contains('folded')));
+  }
+  const foldAll = document.getElementById('fold-all');
+  const syncFoldAll = () => {
+    foldAll.textContent = sectionsEl.every((s) => s.classList.contains('folded')) ? 'Expand all' : 'Collapse all';
+  };
+  foldAll.addEventListener('click', () => {
+    const shut = foldAll.textContent === 'Collapse all';
+    for (const s of sectionsEl) setFold(s, 's' + s.dataset.index, shut);
+    syncFoldAll();
+  });
+  for (const s of sectionsEl) s.querySelector(':scope > .section-head').addEventListener('click', syncFoldAll);
+  syncFoldAll();
+
+  // A skipped test, or one with a problem, is settled like a done one: it
+  // counts toward progress, but is reported separately.
+  const OPEN = 'li[data-id]:not(.done):not(.skipped):not(.problem)';
+  const hiding = {
+    done: localStorage.getItem(KEY + ':hideDone') === '1',
+    skipped: localStorage.getItem(KEY + ':hideSkipped') === '1',
+  };
+  const hideButtons = { done: document.getElementById('hide-done'), skipped: document.getElementById('hide-skipped') };
+
+  // Opens whatever hides a test, scrolls to it, and gives it a moment's glow.
+  function reveal(li) {
+    for (const kind of ['done', 'skipped']) {
+      if (hiding[kind] && li.classList.contains(kind)) {
+        hiding[kind] = false;
+        hideButtons[kind].setAttribute('aria-pressed', 'false');
+        localStorage.setItem(KEY + (kind === 'done' ? ':hideDone' : ':hideSkipped'), '0');
+      }
+    }
+    refresh();
+    for (let el = li.parentElement; el; el = el.parentElement) {
+      if (el.matches('li.folded')) setFold(el, el.dataset.id, false);
+      if (el.matches('section.folded')) setFold(el, 's' + el.dataset.index, false);
+    }
+    syncFoldAll();
+    const smooth = !matchMedia('(prefers-reduced-motion: reduce)').matches;
+    li.scrollIntoView({ block: 'center', behavior: smooth ? 'smooth' : 'auto' });
+    li.classList.remove('flash');
+    void li.offsetWidth;
+    li.classList.add('flash');
+    li.querySelector(':scope > .row input').focus({ preventScroll: true });
+  }
+
+  // One block per test in the progress strip, grouped by section. Hover names
+  // the test; selecting it goes there.
+  const stripLabel = document.getElementById('strip-label');
+  const segments = new Map();
+  for (const s of sectionsEl) {
+    const group = document.createElement('div');
+    group.className = 'group';
+    const tests = [...s.querySelectorAll('li[data-id]')];
+    group.style.setProperty('--n', String(tests.length));
+    for (const li of tests) {
+      const seg = document.createElement('button');
+      seg.type = 'button';
+      seg.setAttribute('aria-label', li.dataset.text);
+      const name = s.dataset.heading + ': ' + li.dataset.text;
+      seg.addEventListener('mouseenter', () => { stripLabel.textContent = name; });
+      seg.addEventListener('focus', () => { stripLabel.textContent = name; });
+      seg.addEventListener('mouseleave', () => { stripLabel.textContent = ''; });
+      seg.addEventListener('click', () => reveal(li));
+      group.appendChild(seg);
+      segments.set(li, seg);
+    }
+    document.getElementById('progress').appendChild(group);
+  }
+
+  function refresh() {
+    let done = 0, skipped = 0, problems = 0;
+    for (const li of items) {
+      const st = state[li.dataset.id] || {};
+      li.classList.toggle('done', !!st.done);
+      li.classList.toggle('skipped', !!st.skipped);
+      li.classList.toggle('problem', !!st.problem);
+      if (st.done) done++;
+      if (st.skipped) skipped++;
+      if (st.problem) problems++;
+    }
+    // A test hides only when it matches an active filter and every step under
+    // it hides too, so an open step is never hidden with its parent. Children
+    // come after their parent in the DOM, so walk backwards.
+    const hidesSelf = (li) =>
+      (hiding.done && li.classList.contains('done')) ||
+      (hiding.skipped && li.classList.contains('skipped'));
+    for (const li of [...items].reverse()) {
+      const kids = li.querySelectorAll(':scope > ul > li');
+      li.classList.toggle('gone', hidesSelf(li) && [...kids].every((k) => k.classList.contains('gone')));
+    }
+    for (const s of sectionsEl) {
+      const all = s.querySelectorAll('li[data-id]').length;
+      const settled = all - s.querySelectorAll(OPEN).length;
+      s.querySelector('.count').textContent = settled + ' of ' + all;
+      s.querySelector('.mini > i').style.width = (all ? (100 * settled) / all : 0) + '%';
+      s.classList.toggle('settled', all > 0 && settled === all);
+      const top = s.querySelectorAll('.section-body > ul > li');
+      s.classList.toggle('gone', top.length > 0 && [...top].every((li) => li.classList.contains('gone')));
+    }
+    for (const [li, seg] of segments) {
+      seg.className = li.classList.contains('problem') ? 'problem'
+        : li.classList.contains('done') ? 'done'
+        : li.classList.contains('skipped') ? 'skipped'
+        : li.dataset.agent === 'covered' ? 'covered' : '';
+    }
+    const open = items.length - done - problems - skipped;
+    document.getElementById('summary').innerHTML = [[done, 'done'], [problems, 'problems'], [skipped, 'skipped'], [open, 'to go']]
+      .map(([n, what]) => '<span><b>' + n + '</b> ' + what + '</span>').join('');
+  }
+
+  for (const li of items) {
+    const id = li.dataset.id;
+    const box = li.querySelector(':scope > .row input');
+    const note = li.querySelector(':scope > textarea');
+    const toggle = li.querySelector(':scope > .row .note-toggle');
+    const skip = li.querySelector(':scope > .row .skip-toggle');
+    const problem = li.querySelector(':scope > .row .problem-toggle');
+    // The agent's pass ticks the box and its skip marks it skipped, until
+    // you change it yourself.
+    if (!state[id] && li.dataset.agent === 'pass') state[id] = { done: true };
+    if (!state[id] && li.dataset.agent === 'skip') state[id] = { skipped: true };
+    // The agent's fail starts as a problem, for the person to confirm or clear.
+    if (!state[id] && li.dataset.agent === 'fail') state[id] = { problem: true };
+    const saved = state[id] || {};
+    box.checked = !!saved.done;
+    note.value = saved.note || '';
+    note.hidden = !note.value;
+    toggle.classList.toggle('has-note', !!note.value);
+    // Done, problem and skipped are one choice: setting one clears the others.
+    const mark = (kind, on) => {
+      state[id] = { ...state[id], done: false, skipped: false, problem: false, [kind]: on };
+      box.checked = !!state[id].done;
+      save(); refresh();
+    };
+    box.addEventListener('change', () => mark('done', box.checked));
+    skip.addEventListener('click', () => mark('skipped', !(state[id] || {}).skipped));
+    problem.addEventListener('click', () => {
+      const on = !(state[id] || {}).problem;
+      mark('problem', on);
+      // A problem needs saying what went wrong, so the note opens for it.
+      if (on) { note.hidden = false; note.focus(); }
+    });
+    toggle.addEventListener('click', () => { note.hidden = !note.hidden; if (!note.hidden) note.focus(); });
+    note.addEventListener('input', () => {
+      state[id] = { ...state[id], note: note.value };
+      toggle.classList.toggle('has-note', !!note.value);
+      save();
+    });
+  }
+
+  for (const kind of ['done', 'skipped']) {
+    const btn = hideButtons[kind];
+    const store = kind === 'done' ? ':hideDone' : ':hideSkipped';
+    btn.setAttribute('aria-pressed', String(hiding[kind]));
+    btn.addEventListener('click', () => {
+      hiding[kind] = !hiding[kind];
+      btn.setAttribute('aria-pressed', String(hiding[kind]));
+      localStorage.setItem(KEY + store, hiding[kind] ? '1' : '0');
+      refresh();
+    });
+  }
+
+  document.getElementById('reset').addEventListener('click', () => {
+    if (!confirm('Clear every tick and note?')) return;
+    localStorage.removeItem(KEY);
+    if (SERVED) {
+      for (const k of Object.keys(state)) delete state[k];
+      clearTimeout(pending);
+      push().then(() => location.reload());
+    } else {
+      location.reload();
+    }
+  });
+
+  document.getElementById('copy').addEventListener('click', async () => {
+    const lines = ['## ' + document.title, ''];
+    const problems = items.filter((li) => (state[li.dataset.id] || {}).problem);
+    if (problems.length) {
+      lines.push('### Problems');
+      for (const li of problems) {
+        lines.push('- ' + li.dataset.text);
+        const n = (state[li.dataset.id] || {}).note;
+        if (n) lines.push('  > ' + n.replace(/\\n/g, ' '));
+      }
+      lines.push('');
+    }
+    for (const s of sectionsEl) {
+      lines.push('### ' + s.dataset.heading);
+      for (const li of s.querySelectorAll('li[data-id]')) {
+        const depth = li.dataset.id.split('.').length - 2;
+        const st = state[li.dataset.id] || {};
+        lines.push('  '.repeat(depth) + '- [' + (st.done ? 'x' : ' ') + '] ' + li.dataset.text + (st.skipped ? ' (skipped)' : st.problem ? ' (problem)' : ''));
+        if (li.dataset.agent) lines.push('  '.repeat(depth + 1) + '> ' + AGENT + ' (' + li.dataset.agent + '): ' + li.dataset.agentNote);
+        if (li.dataset.agentGif) lines.push('  '.repeat(depth + 1) + '> Recording: ' + li.dataset.agentGif);
+        if (li.dataset.agentVideo) lines.push('  '.repeat(depth + 1) + '> Video: ' + li.dataset.agentVideo);
+        if (st.note) lines.push('  '.repeat(depth + 1) + '> ' + st.note.replace(/\\n/g, ' '));
+      }
+      lines.push('');
+    }
+    await navigator.clipboard.writeText(lines.join('\\n'));
+    const b = document.getElementById('copy');
+    b.textContent = 'Copied'; setTimeout(() => { b.textContent = 'Copy results'; }, 1500);
+  });
+
+  document.addEventListener('click', async (e) => {
+    const b = e.target.closest('.copy-media');
+    if (!b) return;
+    const r = await fetch(b.dataset.src, { method: 'POST' }).catch(() => null);
+    b.textContent = r && r.ok ? 'Copied: paste it' : r && r.status === 501 ? 'Copy works on macOS only' : 'Copy failed';
+    setTimeout(() => (b.textContent = 'copy'), 3000);
+  });
+
+  if (SERVED) {
+    // The agent's own ticks and problems are saved too, so the results file is whole from the start.
+    save();
+    document.getElementById('finish').addEventListener('click', async () => {
+      clearTimeout(pending);
+      await push();
+      const r = await fetch('/finish', { method: 'POST' }).catch(() => null);
+      const b = document.getElementById('finish');
+      b.disabled = true;
+      b.textContent = r && r.ok ? 'Sent to ' + AGENT + '. You can close this tab.' : 'The server has stopped';
+    });
+  }
+
+  refresh();
+})();
+</script>
+</body>
+</html>
+`;
+}
+
+function escapeHtml(s: string): string {
+  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+export function inline(s: string): string {
+  // Code spans first, so markdown characters inside them stay literal.
+  return s.split(/(`[^`]+`)/).map((part) => {
+    if (/^`[^`]+`$/.test(part)) {
+      return `<code>${escapeHtml(part.slice(1, -1))}</code>`;
+    }
+    return escapeHtml(part)
+      .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+      .replace(
+        /\[([^\]]+)\]\((https?:[^)\s]+)\)/g,
+        '<a href="$2" target="_blank" rel="noopener">$1</a>',
+      );
+  }).join("");
+}
+
+
+/** Every recording the results name, in a fixed order: the server's media index. */
+export function mediaPaths(list: Checklist): string[] {
+  const out: string[] = [];
+  for (const item of allItems(list)) {
+    for (const p of [item.agent?.gif, item.agent?.video]) if (p && !out.includes(p)) out.push(p);
+  }
+  return out;
+}
+
+/** The served path of a recording; the name on the end is only for whoever reads the URL. */
+export function mediaRoute(paths: string[], path: string): string {
+  const i = paths.indexOf(path);
+  return i < 0 ? fileUrl(path) : `/media/${i}/${encodeURIComponent(path.split("/").pop() ?? "")}`;
+}
+
+export function slugify(s: string): string {
+  return s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") ||
+    "checklist";
+}
+

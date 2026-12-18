@@ -1,0 +1,11 @@
+{
+  "name": "sanity-check",
+  "owner": { "name": "Ben Doggett" },
+  "plugins": [
+    {
+      "name": "sanity-check",
+      "source": "./plugins/sanity-check",
+      "description": "Manual test checklists as a clickable page, with the tests the agent ran already marked and backed by evidence"
+    }
+  ]
+}

@@ -1,0 +1,331 @@
+:root {
+  color-scheme: light dark;
+  --paper: #f6f7f9;
+  --surface: #ffffff;
+  --ink: #172033;
+  --muted: #5b6478;
+  --line: #e2e5eb;
+  --soft: #eef0f4;
+  --done: #17915f;
+  --problem: #d93b3b;
+  --skipped: #b97b06;
+  --covered: #2e6be6;
+  --agent: #6b4fd8;
+  --open: #d5d9e1;
+  --radius: 10px;
+  --title-font: ui-rounded, "SF Pro Rounded", system-ui, sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: #0f1420;
+    --surface: #161c2a;
+    --ink: #e7eaf0;
+    --muted: #98a1b3;
+    --line: #262e40;
+    --soft: #1d2435;
+    --done: #3ccb8b;
+    --problem: #ff6b6b;
+    --skipped: #f0b429;
+    --covered: #6c9cff;
+    --agent: #a28bff;
+    --open: #2c3447;
+  }
+}
+
+* { box-sizing: border-box; }
+html { scroll-padding-top: 170px; }
+body {
+  margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font: 15px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+a { color: var(--covered); }
+code {
+  background: var(--soft);
+  padding: 1px 5px;
+  border-radius: 5px;
+  font: 0.88em/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+button {
+  font: inherit;
+  font-size: 13px;
+  color: var(--muted);
+  background: none;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 3px 10px;
+  cursor: pointer;
+}
+button:hover { color: var(--ink); background: var(--soft); }
+button:focus-visible, input:focus-visible, textarea:focus-visible, summary:focus-visible {
+  outline: 2px solid var(--covered);
+  outline-offset: 2px;
+}
+
+/* Header: title, the progress strip, and the tools. */
+header {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: color-mix(in srgb, var(--paper) 88%, transparent);
+  backdrop-filter: blur(10px);
+  border-bottom: 1px solid var(--line);
+}
+.head {
+  max-width: 920px;
+  margin: 0 auto;
+  padding: 18px 24px 12px;
+}
+.title-row { display: flex; align-items: baseline; gap: 16px; flex-wrap: wrap; }
+h1 {
+  margin: 0;
+  flex: 1;
+  font: 700 24px/1.2 var(--title-font);
+  letter-spacing: -0.01em;
+}
+.tally { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
+.tally { display: flex; gap: 14px; }
+.tally b { color: var(--ink); font-weight: 600; }
+
+/* The progress strip: one block per test, a gap between sections. Click a block to go to its test. */
+.strip { display: flex; gap: 10px; margin: 14px 0 6px; }
+.strip .group { display: flex; gap: 2px; flex: var(--n) 1 0; min-width: 0; }
+.strip button {
+  flex: 1;
+  min-width: 3px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: var(--open);
+  transition: background .2s, transform .15s;
+}
+.strip button:hover { transform: scaleY(1.25); }
+.strip button.done { background: var(--done); }
+.strip button.problem { background: var(--problem); }
+.strip button.skipped { background: var(--skipped); }
+/* Still open, but automated tests cover it: the blue of its "Covered by tests" badge. */
+.strip button.covered { background: color-mix(in srgb, var(--covered) 45%, var(--open)); }
+.strip-label {
+  height: 18px;
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tools { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 4px; }
+.tools .spacer { flex: 1; }
+.toggle[aria-pressed=true] { color: var(--ink); background: var(--soft); border-color: var(--muted); }
+#saved { font-size: 12px; color: var(--muted); }
+#finish {
+  color: var(--surface);
+  background: var(--done);
+  border-color: var(--done);
+  font-weight: 600;
+  padding: 5px 14px;
+}
+#finish:hover { filter: brightness(1.08); }
+#finish:disabled { opacity: .7; cursor: default; }
+
+main { max-width: 920px; margin: 0 auto; padding: 20px 24px 96px; }
+.intro p { margin: 0 0 8px; color: var(--muted); max-width: 72ch; }
+
+/* Sections fold shut from their header. */
+section {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  margin: 16px 0;
+  overflow: hidden;
+}
+.section-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 14px 18px;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: var(--ink);
+  text-align: left;
+}
+.section-head:hover { background: var(--soft); }
+.section-head h2 { flex: 1; margin: 0; font: 600 16px/1.3 var(--title-font); }
+.count { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.mini { width: 64px; height: 6px; border-radius: 3px; background: var(--open); overflow: hidden; }
+.mini i { display: block; height: 100%; width: 0; background: var(--done); transition: width .3s; }
+section.settled .count { color: var(--done); }
+.chev {
+  width: 9px;
+  height: 9px;
+  flex: none;
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  color: var(--muted);
+  transform: rotate(45deg) translate(-2px, -2px);
+  transition: transform .2s;
+}
+.folded > .section-head .chev, li.folded > .row .fold .chev { transform: rotate(-45deg); }
+.section-body { padding: 0 18px 12px; border-top: 1px solid var(--line); }
+section.folded .section-body { display: none; }
+.section-note { margin: 10px 0 4px; color: var(--muted); font-size: 14px; }
+
+/* Tests. A coloured rail down the left says where each one stands. */
+ul { list-style: none; margin: 0; padding: 0; }
+ul ul { margin-left: 30px; }
+li { position: relative; }
+li::before {
+  content: "";
+  position: absolute;
+  left: -10px;
+  top: 8px;
+  height: 22px;
+  width: 3px;
+  border-radius: 2px;
+  background: transparent;
+}
+li.done::before { background: var(--done); }
+li.problem::before { background: var(--problem); }
+li.skipped::before { background: var(--skipped); }
+li.folded > ul { display: none; }
+
+.row { display: flex; align-items: flex-start; gap: 6px; padding: 6px 0; }
+.fold {
+  border: 0;
+  padding: 0;
+  width: 20px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+.fold-spacer { width: 20px; flex: none; }
+label { display: flex; gap: 10px; align-items: flex-start; flex: 1; cursor: pointer; min-width: 0; }
+label span { padding-top: 1px; overflow-wrap: anywhere; }
+.steps { color: var(--muted); font-size: 12px; margin-left: 8px; white-space: nowrap; }
+
+/* A round box: empty, a tick, a bang for a problem, a dash for skipped. */
+input[type=checkbox] {
+  appearance: none;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  margin: 1px 0 0;
+  border: 2px solid var(--open);
+  border-radius: 50%;
+  background: var(--surface);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition: background .15s, border-color .15s;
+}
+input[type=checkbox]:hover { border-color: var(--muted); }
+input[type=checkbox]::after { font: 700 12px/1 system-ui, sans-serif; color: #fff; }
+li.done > .row input { background: var(--done); border-color: var(--done); }
+li.done > .row input::after { content: "\2713"; }
+li.problem > .row input { background: var(--problem); border-color: var(--problem); }
+li.problem > .row input::after { content: "!"; }
+li.skipped > .row input { background: var(--skipped); border-color: var(--skipped); }
+li.skipped > .row input::after { content: "\2013"; }
+li.done > .row label span { color: var(--muted); }
+li.skipped > .row label span { color: var(--muted); font-style: italic; }
+li.problem > .row label span { color: var(--problem); }
+
+.actions { display: flex; gap: 4px; flex: none; opacity: 0; transition: opacity .15s; }
+li:hover > .row .actions, li:focus-within > .row .actions, .actions .on { opacity: 1; }
+@media (hover: none) { .actions { opacity: 1; } }
+.actions button { font-size: 12px; padding: 2px 8px; }
+li.problem > .row .problem-toggle { opacity: 1; color: #fff; background: var(--problem); border-color: var(--problem); }
+li.skipped > .row .skip-toggle { opacity: 1; color: var(--ink); background: var(--soft); }
+.note-toggle.has-note { color: var(--ink); border-color: var(--muted); }
+li.problem > .row .actions, li.skipped > .row .actions, li .actions:has(.has-note) { opacity: 1; }
+
+/* An empty note stays shut until asked for; display:block would override hidden. */
+textarea.note[hidden] { display: none; }
+textarea.note {
+  display: block;
+  width: calc(100% - 56px);
+  margin: 0 0 8px 56px;
+  min-height: 56px;
+  padding: 8px 10px;
+  background: var(--paper);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font: inherit;
+  font-size: 14px;
+  resize: vertical;
+}
+
+/* What the agent did: a badge, its note, and evidence that folds open. */
+.agent { margin: -2px 0 8px 56px; font-size: 13px; color: var(--muted); }
+.agent .badge {
+  display: inline-block;
+  font-size: 11px;
+  font-weight: 600;
+  border-radius: 999px;
+  padding: 1px 8px;
+  margin-right: 4px;
+  color: var(--tone);
+  background: color-mix(in srgb, var(--tone) 14%, transparent);
+}
+.agent-pass { --tone: var(--agent); }
+.agent-fail { --tone: var(--problem); }
+.agent-skip { --tone: var(--muted); }
+.agent-covered { --tone: var(--covered); }
+.agent details { display: inline-block; margin: 0 0 0 8px; vertical-align: top; }
+.agent details[open] { display: block; margin: 6px 0 0; }
+.agent summary { cursor: pointer; color: var(--covered); font-size: 12px; list-style: none; }
+.agent summary::-webkit-details-marker { display: none; }
+.agent summary::before { content: "\25B8 "; }
+.agent details[open] > summary::before { content: "\25BE "; }
+.agent pre {
+  background: var(--paper);
+  border: 1px solid var(--line);
+  padding: 10px 12px;
+  border-radius: 8px;
+  font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+  white-space: pre-wrap;
+  margin: 6px 0;
+  color: var(--ink);
+}
+.agent img, .agent video {
+  display: block;
+  max-width: 100%;
+  margin-top: 6px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.media-link { margin: 4px 0; font-size: 12px; }
+.copy-media { font-size: 11px; padding: 0 8px; margin-left: 6px; }
+
+/* A test reached from the progress strip glows for a moment. */
+li.flash > .row { animation: flash 1.6s ease-out; border-radius: 8px; }
+@keyframes flash {
+  0%, 30% { background: color-mix(in srgb, var(--covered) 18%, transparent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--covered) 50%, transparent); }
+  100% { background: transparent; box-shadow: 0 0 0 2px transparent; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition: none !important; animation-duration: 0.01ms !important; }
+}
+
+.gone { display: none; }
+
+@media (max-width: 600px) {
+  /* A tall header would cover half a phone screen, so it scrolls away. */
+  header { position: static; }
+  html { scroll-padding-top: 0; }
+  .head, main { padding-left: 14px; padding-right: 14px; }
+  h1 { font-size: 20px; }
+  /* No room beside the test: its actions open below it once it is tapped. */
+  .row { flex-wrap: wrap; }
+  .actions { display: none; width: 100%; padding-left: 56px; opacity: 1; }
+  li:focus-within > .row .actions, li.problem > .row .actions, li.skipped > .row .actions,
+  li .actions:has(.has-note) { display: flex; }
+  .agent, textarea.note { margin-left: 30px; width: calc(100% - 30px); }
+}

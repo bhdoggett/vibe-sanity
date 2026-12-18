@@ -1,0 +1,10 @@
+{
+  "name": "sanity-check-runner",
+  "private": true,
+  "type": "module",
+  "description": "Drives a Tauri app (through tauri-plugin-mcp-bridge) or a web app (through Playwright) to run checklist tests, recording each one.",
+  "dependencies": {
+    "@hypothesi/tauri-mcp-server": "0.13.3",
+    "playwright": "1.66.1"
+  }
+}
