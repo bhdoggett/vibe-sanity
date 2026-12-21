@@ -463,3 +463,111 @@ test("buildRelease does not carry a check with uncommitted changes under its pat
   assert.equal(byId("dirty").status, undefined);
   assert.deepEqual(start.checks.map((c) => [c.id, c.carried]), [["clean", true], ["dirty", false]]);
 });
+
+// ---- carry-over enforced wherever a run is loaded ----
+
+/** A release run from githubRepo, with lock-route carried. */
+function releaseRun() {
+  const r = githubRepo();
+  const data = mkdtempSync(join(tmpdir(), "vs-data-"));
+  savePrRuns(storeFor(r.root, { VIBE_SANITY_DATA: data }), r);
+  const env = { VIBE_SANITY_DATA: data, VIBE_SANITY_GH: r.gh };
+  const init = cli(r.root, env, "init", "--since", "v1");
+  assert.equal(init.code, 0, init.err);
+  const dir = init.out.trim();
+  const file = join(dir, "run.json");
+  const read = (): Run => JSON.parse(readFileSync(file, "utf8"));
+  const edit = (fn: (run: Run, items: RunItem[]) => void) => {
+    const run = read();
+    fn(run, allRunItems(run));
+    writeFileSync(file, JSON.stringify(run, null, 2));
+  };
+  const check = (cmd: string, ...more: string[]) => cli(r.root, env, cmd, dir, ...more);
+  return { r, env, dir, edit, check, read };
+}
+
+const refused = (res: { code: number | null; err: string }, re: RegExp) => {
+  assert.notEqual(res.code, 0, "expected a refusal");
+  assert.match(res.err, re);
+};
+
+test("validate lists a carried mark added to an item that was not carried; report, serve and render refuse it", () => {
+  const t = releaseRun();
+  assert.equal(t.check("validate").code, 0);
+  t.edit((_run, items) => {
+    const carried = items.find((i) => i.id === "lock-route")!.carried;
+    items.find((i) => i.id === "lock-menu")!.carried = carried;
+  });
+  refused(t.check("validate"), /item lock-menu: carried, but it was not carried when this release run started/);
+  refused(t.check("report"), /item lock-menu: carried, but/);
+  refused(t.check("serve", "--no-open"), /item lock-menu: carried, but/);
+  refused(t.check("render", "--no-open"), /item lock-menu: carried, but/);
+  assert.ok(!existsSync(join(t.dir, "report.md")));
+});
+
+test("narrowing a carried item's paths is refused; widening is accepted", () => {
+  const t = releaseRun();
+  t.edit((_run, items) => { items.find((i) => i.id === "lock-route")!.paths = ["README"]; });
+  refused(t.check("validate"), /item lock-route: carried, but its paths dropped saved paths: src\/lock\.ts/);
+  refused(t.check("report"), /item lock-route: carried, but/);
+  t.edit((_run, items) => { items.find((i) => i.id === "lock-route")!.paths = ["src/lock.ts", "README"]; });
+  assert.equal(t.check("validate").code, 0);
+  assert.equal(t.check("report").code, 0);
+});
+
+test("deleting a start check without retiring it is refused; retiring it with a reason is accepted", () => {
+  const t = releaseRun();
+  let removed: RunItem | undefined;
+  t.edit((run) => {
+    for (const s of run.sections) {
+      const i = s.items.findIndex((it) => it.id === "lock-menu");
+      if (i >= 0) removed = s.items.splice(i, 1)[0];
+    }
+  });
+  assert.ok(removed);
+  refused(t.check("validate"), /check lock-menu from .* is missing: keep it or retire it with a reason/);
+  refused(t.check("report"), /check lock-menu from .* is missing/);
+  t.edit((run) => { run.retired = [{ id: "lock-menu", text: removed!.text, reason: "menu was removed" }]; });
+  assert.equal(t.check("validate").code, 0, t.check("validate").err);
+  assert.equal(t.check("report").code, 0);
+});
+
+test("removing carried and the status from a carried item (stricter) is accepted", () => {
+  const t = releaseRun();
+  t.edit((_run, items) => {
+    const it = items.find((i) => i.id === "lock-route")!;
+    delete it.carried;
+    delete it.status;
+  });
+  const res = t.check("validate");
+  assert.equal(res.code, 0, res.err);
+  assert.equal(t.check("report").code, 0);
+});
+
+test("an empty history store refuses every carried item", () => {
+  const t = releaseRun();
+  const empty = mkdtempSync(join(tmpdir(), "vs-empty-"));
+  const run = t.read();
+  const carried = allRunItems(run).filter((i) => i.carried).map((i) => i.id);
+  assert.ok(carried.length > 0);
+  const env = { ...t.env, VIBE_SANITY_DATA: empty };
+  const res = cli(t.r.root, env, "validate", t.dir);
+  for (const id of carried) refused(res, new RegExp(`item ${id}: carried, but this release run's starting checks are not in the history store`));
+  refused(cli(t.r.root, env, "report", t.dir), /not in the history store/);
+  refused(cli(t.r.root, env, "render", t.dir, "--no-open"), /not in the history store/);
+});
+
+test("uncommitted changes under a carried item's paths refuse it, even when the diff between commits is clean", () => {
+  const t = releaseRun();
+  writeFileSync(join(t.r.root, "src/lock.ts"), "edited\n");
+  refused(t.check("validate"), /item lock-route: carried, but there are uncommitted changes under its paths; run it again/);
+  refused(t.check("report"), /uncommitted changes under its paths/);
+  git(t.r.root, "checkout", "--", "src/lock.ts");
+  assert.equal(t.check("validate").code, 0);
+});
+
+test("share refuses a release run whose carried item does not hold up", () => {
+  const t = releaseRun();
+  t.edit((_run, items) => { items.find((i) => i.id === "lock-route")!.paths = ["README"]; });
+  refused(t.check("share", "--dry-run"), /item lock-route: carried, but/);
+});

@@ -8,7 +8,8 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, wr
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { type PageState, parsePageState, parseResults, renderHtml, resolvePath } from "./checklist.ts";
-import { commitExists, type GitState, gitState, gitStateOrNone, isAncestor, resolveRef } from "./git.ts";
+import { commitExists, type GitState, gitState, gitStateOrNone, isAncestor, pathsDirty, resolveRef } from "./git.ts";
+import { checkCarried } from "./carry.ts";
 import { buildRelease, findSources } from "./release.ts";
 import { storeFor } from "./history.ts";
 import { redact } from "./redact.ts";
@@ -74,6 +75,42 @@ function readRaw(dir: string): Run {
   const file = join(dir, "run.json");
   if (!existsSync(file)) throw new Error(`No run.json in ${dir}; start one with \`cli.ts init\``);
   return JSON.parse(readFileSync(file, "utf8"));
+}
+
+/**
+ * Every carried-item problem for a run in `dir`: checked against the history
+ * store, and against uncommitted changes under the item's paths. [] for a run
+ * that is not a release run (no store access then).
+ */
+export function carriedProblems(dir: string, run: Run): string[] {
+  if (run.since === undefined) return [];
+  try {
+    const { root } = gitStateOrNone(dir);
+    if (!root) return ["this is a release run, but it is not inside a git repo; carried items cannot be checked"];
+    const store = storeFor(root);
+    const name = basename(dir);
+    const problems = checkCarried(run, name, root, store);
+    const start = store.readStart(name);
+    for (const it of allRunItems(run).filter((i) => i.carried !== undefined)) {
+      const saved = start?.checks.find((c) => c.id === it.id)?.paths ?? [];
+      if (pathsDirty(root, saved) !== false || pathsDirty(root, it.paths ?? []) !== false) {
+        problems.push(`item ${it.id}: carried, but there are uncommitted changes under its paths; run it again`);
+      }
+    }
+    return problems;
+  } catch (e) {
+    return [`carried items could not be checked: ${(e as Error).message}`];
+  }
+}
+
+/** `loadRun`, then the carry-over checks for a release run; throws with every problem listed. */
+export function loadRunChecked(dir: string): Run {
+  const run = loadRun(dir);
+  const problems = carriedProblems(dir, run);
+  if (problems.length) {
+    throw new Error(`${join(dir, "run.json")} is not valid (${problems.length} problem${problems.length > 1 ? "s" : ""}):\n  - ${problems.join("\n  - ")}`);
+  }
+  return run;
 }
 
 function writeRaw(dir: string, run: Run): void {
@@ -180,7 +217,9 @@ async function initRelease(args: Args, g: GitState): Promise<number> {
 
 export function cmdValidate(args: Args): number {
   const dir = runDir(args.positional[0] ?? ".");
-  const problems = validateRun(readRaw(dir), { dir });
+  const raw = readRaw(dir);
+  const problems = validateRun(raw, { dir });
+  if (!problems.length) problems.push(...carriedProblems(dir, raw));
   if (!problems.length) {
     console.log(`${join(dir, "run.json")}: valid`);
     return 0;
@@ -486,7 +525,7 @@ export function cmdHistory(args: Args): number {
 
 export function cmdReport(args: Args): number {
   const dir = runDir(args.positional[0] ?? ".");
-  const run = loadRun(dir);
+  const run = loadRunChecked(dir);
   const md = writeReport(dir, run, readState(dir));
   saveOrWarn(dir);
   process.stdout.write(md);
@@ -501,7 +540,7 @@ export function isRunPath(path: string): boolean {
 
 export async function cmdServeRun(args: Args, agent: string): Promise<number> {
   const dir = runDir(args.positional[0]);
-  const run = loadRun(dir);
+  const run = loadRunChecked(dir);
   const g = gitStateOrNone(dir);
   const list = runToChecklist(run, dir, g.commit);
   const { how } = await servePage({
@@ -528,7 +567,7 @@ export async function cmdServeRun(args: Args, agent: string): Promise<number> {
 
 export function cmdRenderRun(args: Args, agent: string): number {
   const dir = runDir(args.positional[0]);
-  const run = loadRun(dir);
+  const run = loadRunChecked(dir);
   const g = gitStateOrNone(dir);
   const output = resolve(str(args, "output") ?? join(dir, "page.html"));
   writeFileSync(output, renderHtml(runToChecklist(run, dir, g.commit), { agent }));
