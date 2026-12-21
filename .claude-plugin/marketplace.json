@@ -1,10 +1,10 @@
 {
-  "name": "sanity-check",
+  "name": "vibe-sanity",
   "owner": { "name": "Ben Doggett" },
   "plugins": [
     {
-      "name": "sanity-check",
-      "source": "./plugins/sanity-check",
+      "name": "vibe-sanity",
+      "source": "./plugins/vibe-sanity",
       "description": "Manual test checklists as a clickable page, with the tests the agent ran already marked and backed by evidence"
     }
   ]

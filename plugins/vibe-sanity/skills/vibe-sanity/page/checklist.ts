@@ -1,5 +1,5 @@
 /**
- * sanity-check — turn a markdown manual-test checklist into one
+ * vibe-sanity — turn a markdown manual-test checklist into one
  * self-contained HTML page with checkboxes, so a human can tick tests off in
  * a browser while they work through them.
  *
@@ -470,7 +470,7 @@ ${sections}
 </main>
 <script>
 (async () => {
-  const KEY = 'sanity-check:' + ${JSON.stringify(list.title)};
+  const KEY = 'vibe-sanity:' + ${JSON.stringify(list.title)};
   const SERVED = ${served ? "true" : "false"};
   const AGENT = ${JSON.stringify(ctx.agent)};
   const state = JSON.parse(localStorage.getItem(KEY) || '{}');

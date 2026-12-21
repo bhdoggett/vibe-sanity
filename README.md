@@ -1,8 +1,8 @@
-# sanity-check
+# vibe-sanity
 
 A skill for coding agents: turn a manual test checklist into a clickable page.
 
-![A sanity-check page: a progress strip with one block per test, and sections of tests, some already passed by the agent with evidence attached](docs/screenshot.png)
+![A vibe-sanity page: a progress strip with one block per test, and sections of tests, some already passed by the agent with evidence attached](docs/screenshot.png)
 
 - The agent writes the checklist (most important tests first), runs what it
   can, and attaches evidence: the HTTP request and response for backend
@@ -17,14 +17,14 @@ A skill for coding agents: turn a manual test checklist into a clickable page.
 Claude Code:
 
 ```
-/plugin marketplace add bhdoggett/sanity-check
-/plugin install sanity-check@sanity-check
+/plugin marketplace add bhdoggett/vibe-sanity
+/plugin install vibe-sanity@vibe-sanity
 ```
 
-Then ask for "a sanity check for this PR", or `/sanity-check`.
+Then ask for "a sanity check for this PR", or `/vibe-sanity`.
 
 Other agents (Codex, Cursor, Gemini CLI, …): clone the repo and point the
-agent at `plugins/sanity-check/skills/sanity-check/SKILL.md`, or copy that
+agent at `plugins/vibe-sanity/skills/vibe-sanity/SKILL.md`, or copy that
 folder into wherever your agent loads skills from. `AGENTS.md` says the same
 to an agent working in this repo.
 
@@ -34,7 +34,7 @@ Needs Node 22.18 or later. The page has no dependencies. The app runner
 ## Personal setup
 
 Machine-specific notes (a spare screen for test windows, a recording hook,
-where files go) go in `~/.config/sanity-check/local.md`, outside the repo.
+where files go) go in `~/.config/vibe-sanity/local.md`, outside the repo.
 The skill reads it first when it exists.
 
 ## Developing
@@ -42,10 +42,10 @@ The skill reads it first when it exists.
 Edits in a clone are live if you add the clone as the marketplace:
 
 ```
-/plugin marketplace add ~/code/sanity-check
+/plugin marketplace add ~/code/vibe-sanity
 ```
 
-Tests: `node --test plugins/sanity-check/skills/sanity-check/page/`.
+Tests: `node --test plugins/vibe-sanity/skills/vibe-sanity/page/`.
 
 ## License
 

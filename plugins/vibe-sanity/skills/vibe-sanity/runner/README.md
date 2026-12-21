@@ -1,7 +1,7 @@
 # Checklist test runner
 
 Runs checklist tests in a real app and records each as a GIF and an MP4, then
-writes a results file for the sanity-check page. One spec format, two kinds
+writes a results file for the vibe-sanity page. One spec format, two kinds
 of app:
 
 - **Tauri app:** through `tauri-plugin-mcp-bridge` (hypothesi, 0.13.x),

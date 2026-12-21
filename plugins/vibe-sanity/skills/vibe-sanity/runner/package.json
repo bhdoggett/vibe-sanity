@@ -1,5 +1,5 @@
 {
-  "name": "sanity-check-runner",
+  "name": "vibe-sanity-runner",
   "private": true,
   "type": "module",
   "description": "Drives a Tauri app (through tauri-plugin-mcp-bridge) or a web app (through Playwright) to run checklist tests, recording each one.",

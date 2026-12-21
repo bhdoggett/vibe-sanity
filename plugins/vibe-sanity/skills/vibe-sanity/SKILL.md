@@ -1,9 +1,9 @@
 ---
-name: sanity-check
+name: vibe-sanity
 description: Turn a manual test checklist into a clickable HTML page, with the tests the agent ran itself already marked pass/fail and backed by evidence (HTTP request/response for backend tests, a GIF or video recording for browser tests and Tauri desktop apps). Use in any repo when the user asks for manual tests, a sanity check, a test plan for a PR or feature, "what should I test", or asks you to test a feature and show what it did.
 ---
 
-# Sanity check
+# Vibe sanity
 
 Renders a markdown checklist as an HTML page with checkboxes, problem, skip
 and note buttons, a progress bar and "Copy results" (markdown for a PR,
@@ -15,7 +15,7 @@ file); call it `$SKILL`. It needs Node 22.18 or later, which runs `.ts` files
 directly. Nothing to install for the page; the app runner installs its own
 packages on first use.
 
-**Personal setup:** if `~/.config/sanity-check/local.md` exists, read it
+**Personal setup:** if `~/.config/vibe-sanity/local.md` exists, read it
 first. It holds this machine's own notes (a spare screen for test windows, a
 recording hook, where files go) and wins over the defaults here.
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Runs checklist tests against a running Tauri app (through
 // tauri-plugin-mcp-bridge) or a web app (through Playwright), recording each
-// test as a GIF and an MP4, and writes a results file the sanity-check page
+// test as a GIF and an MP4, and writes a results file the vibe-sanity page
 // reads.
 //
 //   node run.mjs <spec.json> [--out <dir>] [--only <name>[,<name>]] [--port 9223] [--url <web app>] [--headed]
