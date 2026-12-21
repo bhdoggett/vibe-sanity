@@ -24,8 +24,9 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
       - run: node --version
-      # The page, the commands and their tests have no dependencies.
+      # The page, the commands and the runner's own logic need no packages;
+      # the runner's one real-browser test skips without Playwright.
       # A glob, not a folder: Node 22 doesn't accept a folder here.
-      - run: node --test 'plugins/vibe-sanity/skills/vibe-sanity/page/*.test.ts'
+      - run: node --test 'plugins/vibe-sanity/skills/vibe-sanity/*/*.test.ts'
       - name: Runner script parses
         run: node --check plugins/vibe-sanity/skills/vibe-sanity/runner/run.mjs

@@ -16,6 +16,7 @@ import { dirname, join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { checkSpec, hudFor, lockGuardScript } from "./hud.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -33,20 +34,11 @@ if (!existsSync(specPath)) {
 }
 const spec = JSON.parse(readFileSync(specPath, "utf8"));
 // A spec mistake should say what is wrong, not crash halfway through a run.
-if (!Array.isArray(spec.tests) || spec.tests.length === 0) {
-  console.error(`${specPath}: "tests" must be a non-empty array`);
+const specProblems = checkSpec(spec);
+if (specProblems.length) {
+  console.error(`${specPath}:\n  - ${specProblems.join("\n  - ")}`);
   process.exit(2);
 }
-spec.tests.forEach((t, i) => {
-  if (!t || typeof t.name !== "string" || !/^[\w.-]+$/.test(t.name)) {
-    console.error(`${specPath}: tests[${i}] needs a "name" made of letters, digits, ".", "_" or "-" (it names the recording files)`);
-    process.exit(2);
-  }
-  if (!Array.isArray(t.steps)) {
-    console.error(`${specPath}: tests[${i}] ("${t.name}") needs a "steps" array`);
-    process.exit(2);
-  }
-});
 
 // Recordings need ffmpeg. Without it a run would pass with no recording, and
 // a frontend pass without a recording is worth nothing, so stop before starting.
@@ -201,15 +193,27 @@ async function webDriver(url) {
   const viewport = spec.viewport ?? { width: 1280, height: 800 };
   const headless = !(position || args.includes("--headed") || spec.headed);
   onScreen = !headless;
+  const chromium = browserType === pw.chromium;
   const browser = await launch(browserType, {
     headless,
-    // Only Chromium takes these switches.
-    args: position && browserType === pw.chromium ? [`--window-position=${position}`, `--window-size=${viewport.width},${viewport.height + 100}`] : [],
+    // Only Chromium takes these switches. The extra height is the tab strip
+    // and address bar, so the page itself gets about the viewport's size.
+    args: chromium && !headless
+      ? [...(position ? [`--window-position=${position}`] : []), `--window-size=${viewport.width},${viewport.height + 87}`]
+      : [],
   });
   if (position) {
     log(`browser window at ${position}`);
   }
-  const context = await browser.newContext({ viewport, deviceScaleFactor: spec.scale ?? 1 });
+  // A window on screen is not emulated: with a set viewport and scale,
+  // Chromium switches between the screen's scale (2x on Retina) and the set
+  // one around every screenshot, and the page visibly shrinks and grows six
+  // times a second. Its real size and scale are used instead.
+  const context = await browser.newContext(
+    headless ? { viewport, deviceScaleFactor: spec.scale ?? 1 }
+    : chromium ? { viewport: null }
+    : { viewport },
+  );
   const pages = new Map();
   let n = 1;
   context.on("page", (page) => {
@@ -259,22 +263,7 @@ const STILL = spec.animations ? "" : `if (!document.getElementById('__agent_stil
 // to the OS and still work. A press on the "Take over" corner ends the run.
 // --no-lock or "lock": false turns it off.
 const LOCK = onScreen && spec.lock !== false && !args.includes("--no-lock");
-const LOCK_GUARD = LOCK ? `if (!window.__agentGuard) {
-  window.__agentGuard = true;
-  window.__agentLock = true;
-  const hit = (e) => { const b = document.getElementById('__agent_take'); if (!b || e.clientX === undefined) return false; const r = b.getBoundingClientRect(); return e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom; };
-  const stop = (e) => {
-    if (!e.isTrusted || !window.__agentLock) return;
-    if (e.type === 'pointerdown' && hit(e)) {
-      window.__agentLock = false; window.__agentTakeover = true;
-      try { localStorage.setItem('__agentTakeover', '1'); } catch {}
-      const t = document.getElementById('__agent_take'); if (t) t.textContent = 'Taken over: the agent stops after this step';
-    }
-    e.preventDefault(); e.stopImmediatePropagation();
-  };
-  for (const t of ['pointerdown','pointerup','pointermove','mousedown','mouseup','mousemove','click','dblclick','auxclick','contextmenu','wheel','touchstart','touchmove','touchend','keydown','keyup','keypress','beforeinput','paste','cut','copy','drop','dragstart','dragover'])
-    addEventListener(t, stop, { capture: true, passive: false });
-}` : "";
+const LOCK_GUARD = LOCK ? lockGuardScript() : "";
 
 const OVERLAY = `(() => {
   ${STILL}
@@ -282,30 +271,25 @@ const OVERLAY = `(() => {
   // Both checked, so a page set up by an older runner gets the marks too.
   if (document.getElementById('__agent_caption') && window.__agentFx && document.getElementById('__agent_fx')) return true;
   document.querySelectorAll('#__agent_caption, #__agent_fx, #__agent_dot, #__agent_hud').forEach((el) => el.remove());
-  // The heads-up bar: which test, which step, what it is doing. It sits at
-  // the top, and moves to the bottom when the target is up there.
+  // The heads-up bar: which test, which step, what it is doing, and (when
+  // the person's input is paused) the button that hands the window back. It
+  // sits at the bottom, where apps keep less, and moves to the top when the
+  // target is down there.
   const hud = document.createElement('div');
   hud.id = '__agent_hud';
-  hud.style.cssText = 'position:fixed;left:50%;top:10px;transform:translateX(-50%);z-index:2147483647;width:min(760px,calc(100vw - 24px));display:none;border-radius:10px;overflow:hidden;background:rgba(17,24,39,.94);color:#fff;font:13px/1.35 -apple-system,BlinkMacSystemFont,sans-serif;pointer-events:none;box-shadow:0 6px 24px rgba(0,0,0,.35)';
+  hud.style.cssText = 'position:fixed;left:50%;bottom:10px;transform:translateX(-50%);z-index:2147483647;width:min(760px,calc(100vw - 24px));display:none;border-radius:10px;overflow:hidden;background:rgba(17,24,39,.94);color:#fff;font:13px/1.35 -apple-system,BlinkMacSystemFont,sans-serif;pointer-events:none;box-shadow:0 6px 24px rgba(0,0,0,.35)';
   hud.innerHTML =
     '<div style="display:flex;align-items:center;gap:8px;padding:8px 12px 4px">' +
       '<span id="__agent_rec" style="width:9px;height:9px;border-radius:50%;background:#ef2d2d;box-shadow:0 0 0 3px rgba(239,45,45,.3);flex:none"></span>' +
       '<b id="__agent_hud_test" style="font-size:12px;letter-spacing:.02em;color:#fca5a5;text-transform:uppercase;flex:none"></b>' +
       '<span id="__agent_hud_title" style="font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1"></span>' +
+      // Takes no pointer events (the runner's hit tests must not see it); the
+      // lock's guard checks a trusted press against its box.
+      ${JSON.stringify(LOCK ? `<span id="__agent_take" style="flex:none;padding:4px 10px;border-radius:6px;background:#fff;color:#111827;font:700 12px/1.2 -apple-system,sans-serif;white-space:nowrap">Click here to take over</span>` : "")} +
     '</div>' +
     '<div id="__agent_caption" style="padding:0 12px 8px 29px;font-weight:600;color:#e5e7eb"></div>' +
     '<div style="height:3px;background:rgba(255,255,255,.12)"><div id="__agent_hud_bar" style="height:3px;width:0;background:#ef2d2d"></div></div>';
   document.body.appendChild(hud);
-  ${LOCK ? `{
-    // The corner that hands the window back to the person. It takes no
-    // pointer events itself (the runner's hit tests must not see it); the
-    // guard above checks a trusted press against its box.
-    const take = document.createElement('div');
-    take.id = '__agent_take';
-    take.style.cssText = 'position:fixed;right:10px;bottom:10px;z-index:2147483647;padding:7px 12px;border-radius:8px;background:#fff;color:#111827;border:2px solid #ef2d2d;font:700 12px/1.2 -apple-system,sans-serif;pointer-events:none;box-shadow:0 4px 14px rgba(0,0,0,.3)';
-    take.textContent = 'Agent is testing — click here to take over';
-    document.body.appendChild(take);
-  }` : ""}
   // The pointer marks. Nothing here animates by itself: WebKit pauses
   // animations in a window that is not on screen, so the runner moves them a
   // step at a time and the recording sees each step.
@@ -334,13 +318,10 @@ const OVERLAY = `(() => {
   window.__agentFx = {
     cursor(x, y) { place($('__agent_cursor'), x, y); window.__agentAt = [x, y]; return true; },
     box(r, label) {
-      const sp = $('__agent_spot');
-      sp.style.left = (r.l - 10) + 'px'; sp.style.top = (r.t - 10) + 'px'; sp.style.width = (r.w + 20) + 'px'; sp.style.height = (r.h + 20) + 'px'; sp.style.display = 'block';
+      this.spot(r);
       // Keep the bar off the target.
-      const h = $('__agent_hud'); const top = r.t < 110;
-      h.style.top = top ? 'auto' : '10px'; h.style.bottom = top ? '10px' : 'auto';
-      // The take-over corner goes on the other side from the bar.
-      const tk = $('__agent_take'); if (tk) { tk.style.top = top ? '10px' : 'auto'; tk.style.bottom = top ? 'auto' : '10px'; }
+      const h = $('__agent_hud'); const low = r.t + r.h > innerHeight - 130;
+      h.style.top = low ? '10px' : 'auto'; h.style.bottom = low ? 'auto' : '10px';
       const b = $('__agent_box');
       b.style.left = (r.l - 6) + 'px'; b.style.top = (r.t - 6) + 'px'; b.style.width = (r.w + 12) + 'px'; b.style.height = (r.h + 12) + 'px'; b.style.display = 'block';
       if (label) this.tag(r.l - 6, r.t - 30 < 4 ? r.t + r.h + 10 : r.t - 30, label);
@@ -349,9 +330,20 @@ const OVERLAY = `(() => {
     ring(x, y, label) { place($('__agent_ring'), x, y); if (label) this.tag(x + 26, y + 18, label); return true; },
     tag(x, y, label) { const t = $('__agent_tag'); t.textContent = label; place(t, Math.min(x, innerWidth - 12 - label.length * 7.5), Math.max(4, Math.min(y, innerHeight - 64))); return true; },
     trail(points) { const s = $('__agent_trail'); s.querySelector('polyline').setAttribute('points', points.map((p) => p.join(',')).join(' ')); s.style.display = points.length > 1 ? 'block' : 'none'; return true; },
-    clear() { for (const id of ['__agent_box', '__agent_ring', '__agent_tag', '__agent_trail', '__agent_spot', '__agent_card']) $(id).style.display = 'none'; return true; },
+    // The spotlight is left on: hiding it between steps made the page flash.
+    clear() { for (const id of ['__agent_box', '__agent_ring', '__agent_tag', '__agent_trail', '__agent_card']) $(id).style.display = 'none'; return true; },
+    spot(r) {
+      const sp = $('__agent_spot');
+      if (!r) { sp.style.display = 'none'; window.__agentSpot = null; return true; }
+      sp.style.left = (r.l - 10) + 'px'; sp.style.top = (r.t - 10) + 'px'; sp.style.width = (r.w + 20) + 'px'; sp.style.height = (r.h + 20) + 'px'; sp.style.display = 'block';
+      window.__agentSpot = r;
+      return true;
+    },
     hud(h) {
       const el = $('__agent_hud');
+      // While the person's input is paused the bar stays, so the way to take
+      // over is always on screen.
+      if (!h && window.__agentLock) h = { test: '', title: 'Agent is working in this window', step: '', progress: 0 };
       if (!h) { el.style.display = 'none'; return true; }
       $('__agent_hud_test').textContent = h.test || '';
       $('__agent_hud_title').textContent = h.title || '';
@@ -368,23 +360,13 @@ const OVERLAY = `(() => {
       $('__agent_spot').style.display = 'none';
       return true;
     },
-    unlock() { window.__agentLock = false; for (const id of ['__agent_take', '__agent_hud']) { const e = $(id); if (e) e.remove(); } return true; },
+    unlock() { window.__agentLock = false; this.spot(null); const e = $('__agent_hud'); if (e) e.remove(); return true; },
   };
   return true;
 })()`;
 // Where the run is, for the heads-up bar: set by the test loop and runList.
 const where = { test: 0, tests: 0, title: "", step: 0, steps: 0 };
-const caption = (text) => {
-  const h = where.tests && (text || where.title)
-    ? {
-      test: `Test ${where.test} of ${where.tests}${where.steps ? ` · step ${Math.min(where.step, where.steps)}/${where.steps}` : ""}`,
-      title: where.title,
-      step: text,
-      progress: where.steps ? (where.test - 1 + Math.min(where.step, where.steps) / where.steps) / where.tests : (where.test - 1) / where.tests,
-    }
-    : text ? { test: "", title: "", step: text, progress: 0 } : null;
-  return js(`(() => { ${OVERLAY}; return window.__agentFx.hud(${JSON.stringify(h)}); })()`);
-};
+const caption = (text) => js(`(() => { ${OVERLAY}; return window.__agentFx.hud(${JSON.stringify(hudFor(where, text))}); })()`);
 // Calls into the marks layer, setting it up first if a reload lost it.
 const fx = (call) => js(`(() => { ${OVERLAY}; return window.__agentFx.${call}; })()`);
 // The cursor glides from where it was to the point, so a viewer's eye
@@ -393,12 +375,16 @@ const fx = (call) => js(`(() => { ${OVERLAY}; return window.__agentFx.${call}; }
 async function showPointer(p, label) {
   const from = await js("window.__agentAt || null");
   const [x0, y0] = Array.isArray(from) ? from : [p.x - 140, p.y + 90];
-  const n = 5;
+  const n = 12;
+  // The spotlight slides with the cursor from the last target to this one.
+  const s0 = await js("window.__agentSpot || null").catch(() => null);
   await fx("clear()");
   for (let i = 1; i <= n; i++) {
     const e = 1 - (1 - i / n) ** 3; // ease out: fast, then settling on the target
-    await fx(`cursor(${x0 + (p.x - x0) * e}, ${y0 + (p.y - y0) * e})`);
-    await sleep(35);
+    const lerp = (a, b) => a + (b - a) * e;
+    const spot = p.rect && s0 ? `spot(${JSON.stringify({ l: lerp(s0.l, p.rect.l), t: lerp(s0.t, p.rect.t), w: lerp(s0.w, p.rect.w), h: lerp(s0.h, p.rect.h) })}) && window.__agentFx.` : "";
+    await fx(`${spot}cursor(${x0 + (p.x - x0) * e}, ${y0 + (p.y - y0) * e})`);
+    await sleep(16);
   }
   if (p.rect) await fx(`box(${JSON.stringify(p.rect)}, ${JSON.stringify(label)})`);
   else await fx(`tag(${p.x + 26}, ${p.y + 18}, ${JSON.stringify(label)})`);
@@ -596,6 +582,11 @@ async function runStep(s, record) {
     const p = await locate(target(s.click ?? s.doubleClick ?? s.rightClick ?? s.hover));
     const mods = s.modifiers ? Object.fromEntries(s.modifiers.map((m) => [m.toLowerCase(), true])) : {};
     const label = [...(s.modifiers ?? []), { click: "click", double: "double-click", context: "right-click", hover: "hover" }[kind]].join("+");
+    // A control that only shows on hover would be invisible in the
+    // recording: script events don't set :hover. Focusing it first shows it
+    // wherever the app also reveals on :focus-within, as a hover would; the
+    // click focuses it anyway. Buttons and links only, never a field.
+    if (record) await js(`(() => { const el = document.elementFromPoint(${p.x}, ${p.y}); const f = el && el.closest('button, a[href], summary, [role=button]'); if (f && f.focus) f.focus({ preventScroll: true }); return true; })()`).catch(() => {});
     if (record) await showPointer(p, label);
     if (kind === "click") {
       // Down and up as separate turns, a moment apart, as a hand makes them:

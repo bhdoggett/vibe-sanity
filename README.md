@@ -164,7 +164,7 @@ Installing copies the plugin into Claude Code's plugin cache, so after an edit
 run `/plugin marketplace update vibe-sanity` and reinstall (or bump the
 version in `plugin.json`) to pick it up.
 
-Tests: `node --test 'plugins/vibe-sanity/skills/vibe-sanity/page/*.test.ts'`.
+Tests: `node --test 'plugins/vibe-sanity/skills/vibe-sanity/*/*.test.ts'`.
 Design: [docs/design.md](docs/design.md).
 
 ## License

@@ -7,4 +7,4 @@ reviewer and a verifier to `roles/reviewer.md` and `roles/verifier.md`.
 Every command in it is plain Node (22.18 or later), so any agent that can run
 a shell can use it; `$SKILL` in it means that file's folder.
 
-Tests: `node --test 'plugins/vibe-sanity/skills/vibe-sanity/page/*.test.ts'`.
+Tests: `node --test 'plugins/vibe-sanity/skills/vibe-sanity/*/*.test.ts'`.
