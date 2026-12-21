@@ -1,2 +1,7 @@
 node_modules/
 .DS_Store
+.vibe-sanity/
+*.results.json
+*.results.md
+.env*
+*.log
