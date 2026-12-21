@@ -51,7 +51,7 @@ async function hostPrs(root: string, since: string, range: string[], env: NodeJS
   const fallback = (why: string) => ({ prs: [], note: `${why}; matched from git history` });
   const ref = detectHost(originUrl(root));
   if (!ref) return fallback("no PR host: not configured");
-  const host = hostFor(ref, env);
+  const host = hostFor(ref, env, root);
   if ("unavailable" in host) return fallback(host.unavailable);
   let merged;
   try {

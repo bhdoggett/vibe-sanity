@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
@@ -39,7 +39,7 @@ test("bitbucketCreds precedence and missing list", () => {
 });
 
 test("hostFor reports missing Bitbucket credentials", () => {
-  const h = hostFor({ kind: "bitbucket", workspace: "acme", repo: "app" }, { VIBE_SANITY_NO_KEYCHAIN: "1" });
+  const h = hostFor({ kind: "bitbucket", workspace: "acme", repo: "app" }, { VIBE_SANITY_NO_KEYCHAIN: "1" }, tmpdir());
   assert.deepEqual(h, {
     unavailable:
       "Bitbucket: no credentials (looked for VIBE_SANITY_BITBUCKET_EMAIL, BITBUCKET_EMAIL or BB_EMAIL; VIBE_SANITY_BITBUCKET_TOKEN, BITBUCKET_API_TOKEN or the keychain item bitbucket-api-token)",
@@ -83,7 +83,7 @@ test("Bitbucket follows pages and sends the right query and auth", async () => {
         VIBE_SANITY_BITBUCKET_API: base,
         VIBE_SANITY_BITBUCKET_EMAIL: "me@x.io",
         VIBE_SANITY_BITBUCKET_TOKEN: "sekret",
-      });
+      }, tmpdir());
       assert.ok("mergedPrs" in h);
       const prs = await h.mergedPrs("2026-12-01T10:00:00.000Z");
       assert.deepEqual(prs, [
@@ -117,7 +117,7 @@ test("Bitbucket refuses a next link to another origin", async () => {
             VIBE_SANITY_BITBUCKET_API: base,
             VIBE_SANITY_BITBUCKET_EMAIL: "me@x.io",
             VIBE_SANITY_BITBUCKET_TOKEN: "sekret",
-          });
+          }, tmpdir());
           assert.ok("mergedPrs" in h);
           await assert.rejects(h.mergedPrs("2026-12-01T00:00:00Z"), { message: "Bitbucket: bad response" });
         },
@@ -138,7 +138,7 @@ test("Bitbucket 401 error leaks no credentials", async () => {
         VIBE_SANITY_BITBUCKET_API: base,
         VIBE_SANITY_BITBUCKET_EMAIL: "me@x.io",
         VIBE_SANITY_BITBUCKET_TOKEN: "sekret",
-      });
+      }, tmpdir());
       assert.ok("mergedPrs" in h);
       await assert.rejects(h.mergedPrs("2026-12-01T00:00:00Z"), (e: Error) => {
         assert.equal(e.message, "Bitbucket: 401");
@@ -154,7 +154,7 @@ test("Bitbucket network failure gives a code, no credentials", async () => {
     VIBE_SANITY_BITBUCKET_API: "http://127.0.0.1:1",
     VIBE_SANITY_BITBUCKET_EMAIL: "me@x.io",
     VIBE_SANITY_BITBUCKET_TOKEN: "sekret",
-  });
+  }, tmpdir());
   assert.ok("mergedPrs" in h);
   await assert.rejects(h.mergedPrs("2026-12-01T00:00:00Z"), (e: Error) => {
     assert.match(e.message, /^Bitbucket: \S/);
@@ -176,7 +176,7 @@ test("GitHub lists merged PRs through gh", async () => {
   const gh = fakeGh(
     `#!/bin/sh\nfor a in "$@"; do echo "$a" >> "$ARGV"; done\necho '[{"number":7,"title":"Lock","headRefName":"feat/lock","mergeCommit":{"oid":"${sha}"}}]'\n`,
   );
-  const h = hostFor({ kind: "github" }, { VIBE_SANITY_GH: gh.bin });
+  const h = hostFor({ kind: "github" }, { VIBE_SANITY_GH: gh.bin }, tmpdir());
   assert.ok("mergedPrs" in h);
   const prs = await h.mergedPrs("2026-12-01T10:00:00.000Z");
   assert.deepEqual(prs, [{ number: 7, title: "Lock", branch: "feat/lock", mergeCommit: sha }]);
@@ -186,7 +186,7 @@ test("GitHub lists merged PRs through gh", async () => {
 });
 
 test("GitHub without gh rejects with a plain message", async () => {
-  const h = hostFor({ kind: "github" }, { VIBE_SANITY_GH: "/nonexistent/gh" });
+  const h = hostFor({ kind: "github" }, { VIBE_SANITY_GH: "/nonexistent/gh" }, tmpdir());
   assert.ok("mergedPrs" in h);
   await assert.rejects(h.mergedPrs("2026-12-01T00:00:00Z"), { message: "GitHub: gh not available" });
 });
@@ -203,4 +203,79 @@ test("matchPrs needs exactly one prefix match", () => {
   const r = matchPrs(prs, [s1, s2, s3]);
   assert.deepEqual(r.matched, [{ ...prs[1], sha: s3 }]);
   assert.deepEqual(r.unmatched.map((p) => p.number), [1, 3]);
+});
+
+// ---- final review fixes ----
+
+test("bitbucketCreds does not read the keychain when the email is missing", () => {
+  let asked = 0;
+  const keychain = () => {
+    asked++;
+    return "kc";
+  };
+  assert.deepEqual(bitbucketCreds({}, keychain), {
+    missing: [
+      "VIBE_SANITY_BITBUCKET_EMAIL, BITBUCKET_EMAIL or BB_EMAIL",
+      "VIBE_SANITY_BITBUCKET_TOKEN, BITBUCKET_API_TOKEN or the keychain item bitbucket-api-token",
+    ],
+  });
+  assert.deepEqual(bitbucketCreds({ BITBUCKET_API_TOKEN: "t" }, keychain), { missing: ["VIBE_SANITY_BITBUCKET_EMAIL, BITBUCKET_EMAIL or BB_EMAIL"] });
+  assert.equal(asked, 0);
+  assert.deepEqual(bitbucketCreds({ BB_EMAIL: "c@x" }, keychain), { email: "c@x", token: "kc" });
+  assert.equal(asked, 1);
+});
+
+test("a Bitbucket server that never answers times out, with no credentials in the error", { timeout: 5_000 }, async () => {
+  await withServer(
+    () => {
+      // Never answers.
+    },
+    async (base) => {
+      const h = hostFor(bbRef, {
+        VIBE_SANITY_BITBUCKET_API: base,
+        VIBE_SANITY_BITBUCKET_EMAIL: "me@x.io",
+        VIBE_SANITY_BITBUCKET_TOKEN: "sekret",
+        VIBE_SANITY_HOST_TIMEOUT_MS: "200",
+      }, tmpdir());
+      assert.ok("mergedPrs" in h);
+      await assert.rejects(h.mergedPrs("2026-12-01T00:00:00Z"), { message: "Bitbucket: timed out" });
+    },
+  );
+});
+
+test("a Bitbucket body that stalls times out too", { timeout: 5_000 }, async () => {
+  await withServer(
+    (_req, res) => {
+      res.setHeader("content-type", "application/json");
+      res.write('{"values": [');
+    },
+    async (base) => {
+      const h = hostFor(bbRef, {
+        VIBE_SANITY_BITBUCKET_API: base,
+        VIBE_SANITY_BITBUCKET_EMAIL: "me@x.io",
+        VIBE_SANITY_BITBUCKET_TOKEN: "sekret",
+        VIBE_SANITY_HOST_TIMEOUT_MS: "200",
+      }, tmpdir());
+      assert.ok("mergedPrs" in h);
+      await assert.rejects(h.mergedPrs("2026-12-01T00:00:00Z"), { message: "Bitbucket: timed out" });
+    },
+  );
+});
+
+test("a gh that hangs times out", { timeout: 5_000 }, async () => {
+  const gh = fakeGh("#!/bin/sh\nexec sleep 5\n");
+  const h = hostFor({ kind: "github" }, { VIBE_SANITY_GH: gh.bin, VIBE_SANITY_HOST_TIMEOUT_MS: "200" }, tmpdir());
+  assert.ok("mergedPrs" in h);
+  const started = Date.now();
+  await assert.rejects(h.mergedPrs("2026-12-01T00:00:00Z"), { message: "GitHub: timed out" });
+  assert.ok(Date.now() - started < 10_000);
+});
+
+test("gh runs in the repo root, not the current folder", async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "vs-root-")));
+  const gh = fakeGh('#!/bin/sh\npwd > "$ARGV"\necho "[]"\n');
+  const h = hostFor({ kind: "github" }, { VIBE_SANITY_GH: gh.bin }, root);
+  assert.ok("mergedPrs" in h);
+  await h.mergedPrs("2026-12-01T00:00:00Z");
+  assert.deepEqual(gh.argv(), [root]);
 });
