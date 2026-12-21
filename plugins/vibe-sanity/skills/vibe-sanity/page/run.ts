@@ -295,10 +295,8 @@ export function runToChecklist(run: Run, dir: string, head: string): Checklist {
     intro: [
       ...(run.intro ? [run.intro] : []),
       ...(run.roles.separate ? [] : ["Roles run in one context: the reviewer was not independent of the implementer."]),
-      run.not_covered.length
-        ? `**Not covered (lower risk):** ${run.not_covered.join("; ")}.`
-        : "**Not covered (lower risk):** none listed by the reviewer.",
     ],
+    notCovered: run.not_covered,
     sections: run.sections.map((s) => ({
       heading: s.heading,
       notes: s.note ? [s.note] : [],

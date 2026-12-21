@@ -70,6 +70,12 @@ export interface Checklist {
   title: string;
   intro: string[];
   sections: Section[];
+  /**
+   * The reviewer's lower-risk checks that nobody ran. Shown as a collapsed
+   * list under the intro, so the gap is stated without crowding the checks.
+   * Undefined for a plain markdown checklist, which has no such list.
+   */
+  notCovered?: string[];
 }
 
 const BULLET = /^(\s*)[-*]\s+(?:\[[ xX]\]\s+)?(.*)$/;
@@ -421,6 +427,17 @@ function renderItems(items: Item[], prefix: string, ctx: RenderContext): string 
   return `<ul>${rows.join("\n")}</ul>`;
 }
 
+/** The "Not covered" list: collapsed, one bullet per check, with its count. */
+function renderNotCovered(items: string[]): string {
+  if (!items.length) {
+    return `<p><strong>Not covered (lower risk):</strong> none listed by the reviewer.</p>`;
+  }
+  return `<details class="not-covered">
+<summary>Not covered (lower risk) <span class="count">${items.length}</span></summary>
+<ul>${items.map((x) => `<li>${inline(x)}</li>`).join("\n")}</ul>
+</details>`;
+}
+
 /**
  * The page. `served` is for `serve`: the page then loads and saves its state
  * through the local server, and offers "Done — send to <agent>".
@@ -435,7 +452,10 @@ export function renderHtml(
     agent: opts.agent || "Claude",
     copyFiles: opts.copyFiles ?? process.platform === "darwin",
   };
-  const intro = list.intro.map((p) => `<p>${inline(p)}</p>`).join("\n");
+  const intro = [
+    ...list.intro.map((p) => `<p>${inline(p)}</p>`),
+    ...(list.notCovered ? [renderNotCovered(list.notCovered)] : []),
+  ].join("\n");
   const sections = list.sections.map((s, i) =>
     `<section data-heading="${escapeHtml(s.heading)}" data-index="${i}">
 <button type="button" class="section-head" aria-expanded="true">
