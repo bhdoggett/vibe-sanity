@@ -28,11 +28,11 @@ export type Status = (typeof STATUSES)[number];
 export const ITEM_ORIGINS = ["review", "found-in-review", "found-while-verifying"] as const;
 export type ItemOrigin = (typeof ITEM_ORIGINS)[number];
 
-export const EVIDENCE_KINDS = ["http", "recording", "screenshot", "command", "log", "code", "test"] as const;
+export const EVIDENCE_KINDS = ["http", "recording", "screenshot", "command", "log", "code", "test", "person"] as const;
 export type EvidenceKind = (typeof EVIDENCE_KINDS)[number];
 
 /** Who produced a piece of evidence. A person's evidence is their tick, kept in page-state.json. */
-export const EVIDENCE_ORIGINS = ["reviewer", "verifier", "runner", "implementer"] as const;
+export const EVIDENCE_ORIGINS = ["reviewer", "verifier", "runner", "implementer", "person"] as const;
 export type EvidenceOrigin = (typeof EVIDENCE_ORIGINS)[number];
 
 export const SURFACES = ["ui", "api", "cli", "other"] as const;
@@ -73,6 +73,26 @@ export interface RunItem {
   status?: Status;
   note?: string;
   evidence: Evidence[];
+  /** Git pathspecs this check depends on; used to decide whether a later run can carry it. */
+  paths?: string[];
+  /** Set when the check was carried over from an earlier run instead of run again. */
+  carried?: Carried;
+}
+
+/** Where a carried check was last checked. */
+export interface Carried {
+  run: string;
+  branch: string;
+  pr?: number;
+  commit: string;
+}
+
+/** A check from the earlier run that no longer applies. */
+export interface Retired {
+  id: string;
+  text: string;
+  reason: string;
+  merged_into?: string;
 }
 
 export interface RunSection {
@@ -104,6 +124,10 @@ export interface Run {
   sections: RunSection[];
   /** Checks the reviewer ranked below the cut, one line each. Required, may be empty. */
   not_covered: string[];
+  /** For a release run: the git ref it started from. */
+  since?: string;
+  /** Checks from the earlier run that were dropped, with the reason. */
+  retired?: Retired[];
 }
 
 export interface ValidateOptions {
@@ -111,6 +135,8 @@ export interface ValidateOptions {
   dir: string;
   /** Check that evidence files exist and match their sha256. Default true. */
   files?: boolean;
+  /** True when validating a store snapshot, which may hold a person's tick anywhere. */
+  snapshot?: boolean;
 }
 
 const ID = /^[a-z0-9][a-z0-9-]*$/;
@@ -156,6 +182,15 @@ export function validateRun(raw: unknown, opts: ValidateOptions): string[] {
   } else if (run.not_covered.some((x) => !isText(x))) {
     p("run", "not_covered entries must be non-empty text");
   }
+  if (run.since !== undefined && !isText(run.since)) p("run", "since must be the git ref the release run started from");
+  if (
+    run.retired !== undefined &&
+    (!Array.isArray(run.retired) ||
+      run.retired.some((r: any) => !r || typeof r !== "object" || !isText(r.id) || !isText(r.text) || !isText(r.reason) ||
+        (r.merged_into !== undefined && !isText(r.merged_into))))
+  ) {
+    p("run", "retired entries need id, text and reason");
+  }
   if (!Array.isArray(run.sections)) {
     p("run", "sections must be an array");
     return problems;
@@ -184,6 +219,16 @@ export function validateRun(raw: unknown, opts: ValidateOptions): string[] {
       if (it.surface !== undefined && !SURFACES.includes(it.surface)) p(at, `surface must be one of ${SURFACES.join(", ")}`);
       if (it.status !== undefined && !STATUSES.includes(it.status)) p(at, `status must be one of ${STATUSES.join(", ")}`);
       if (it.note !== undefined && typeof it.note !== "string") p(at, "note must be text");
+      if (it.paths !== undefined && (!Array.isArray(it.paths) || it.paths.some((x: unknown) => !isText(x)))) {
+        p(at, "paths must be a list of git pathspecs (non-empty text)");
+      }
+      const c = it.carried;
+      if (c !== undefined) {
+        const okPr = c?.pr === undefined || (Number.isInteger(c.pr) && c.pr > 0);
+        if (!c || typeof c !== "object" || !isText(c.run) || !isText(c.branch) || typeof c.commit !== "string" || !SHA.test(c.commit) || !okPr) {
+          p(at, "carried needs run, branch and the commit as a git sha");
+        }
+      }
       if (!Array.isArray(it.evidence)) return p(at, "evidence must be an array ([] when there is none)");
 
       const kinds = new Set<string>();
@@ -199,7 +244,8 @@ export function validateRun(raw: unknown, opts: ValidateOptions): string[] {
         if (typeof e.text === "string" && redact(e.text) !== e.text) p(ew, "text holds what looks like a secret; redact it");
         const fileKind = e.kind === "recording" || e.kind === "screenshot";
         if (fileKind && !isText(e.path)) p(ew, `${e.kind} evidence needs a path`);
-        if (!fileKind && !isText(e.path) && !isText(e.text)) p(ew, "needs text or a path");
+        if (e.kind === "person" && !it.carried && !opts.snapshot) p(ew, "person evidence is only valid on a carried item");
+        if (!fileKind && e.kind !== "person" && !isText(e.path) && !isText(e.text)) p(ew, "needs text or a path");
         if (e.kind === "command" && (!isText(e.command) || typeof e.exit_code !== "number")) {
           p(ew, "command evidence needs command and exit_code; use `cli.ts run -- <command>`");
         }

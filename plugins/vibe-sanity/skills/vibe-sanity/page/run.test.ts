@@ -150,7 +150,7 @@ test("evidence files must be inside the run folder and match their sha256", () =
 
 test("evidence needs an origin, a commit, and no secrets", () => {
   const p = problems(makeRun([
-    item("a", { status: "fail", evidence: [ev("http", { origin: "person" as "verifier", commit: "nope" })] }),
+    item("a", { status: "fail", evidence: [ev("http", { origin: "robot" as "verifier", commit: "nope" })] }),
     item("b", { status: "fail", evidence: [ev("http", { text: "Authorization: Bearer abcdefghijkl" })] }),
   ]));
   assert.ok(p.some((x) => x.startsWith("item a evidence 1: origin must be")));
@@ -249,4 +249,24 @@ test("a run's steps are instructions under the check, not checkboxes or progress
   assert.match(html, /<ol class="how"><li>Open e2e_1<\/li><li>Turn <strong>Lock<\/strong> off<\/li><\/ol>/);
   assert.equal((html.match(/<li data-id=/g) ?? []).length, 1, "one checkbox: the check itself");
   assert.equal((html.match(/type="checkbox"/g) ?? []).length, 1);
+});
+
+test("paths, carried, since and retired are checked for shape", () => {
+  const ok = makeRun([item("a", { paths: ["src/a.ts", "src/b/**"] })], { since: "v0.24.0", retired: [{ id: "old", text: "Old check", reason: "feature removed" }] });
+  assert.deepEqual(validateRun(ok, { dir: runDirWith(), files: false }), []);
+  const bad = makeRun([item("a", { paths: [""] as any, carried: { run: "", branch: "x", commit: "nope" } as any })], { since: "" as any, retired: [{ id: "x" }] as any });
+  const p = validateRun(bad, { dir: runDirWith(), files: false });
+  assert.ok(p.some((x) => x.startsWith("item a: paths must be")));
+  assert.ok(p.some((x) => x.startsWith("item a: carried")));
+  assert.ok(p.some((x) => x.startsWith("run: since")));
+  assert.ok(p.some((x) => x.startsWith("run: retired")));
+});
+
+test("person evidence is only allowed on carried items or in a snapshot", () => {
+  const tick = ev("person", { origin: "person", summary: "Ticked done by a person", text: undefined });
+  const loose = makeRun([item("a", { status: "needs_human", note: "looks", evidence: [tick] })]);
+  assert.ok(validateRun(loose, { dir: runDirWith(), files: false }).some((x) => x.includes("person evidence")));
+  assert.deepEqual(validateRun(loose, { dir: runDirWith(), files: false, snapshot: true }), []);
+  const carried = makeRun([item("a", { status: "needs_human", note: "looks", evidence: [tick], paths: ["a"], carried: { run: "f-1111111", branch: "f", commit: C1 } })], { since: "v1" });
+  assert.deepEqual(validateRun(carried, { dir: runDirWith(), files: false }), []);
 });
