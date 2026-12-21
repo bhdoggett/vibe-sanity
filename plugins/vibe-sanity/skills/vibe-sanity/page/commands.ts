@@ -9,6 +9,7 @@ import { basename, dirname, extname, join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { type PageState, parsePageState, parseResults, renderHtml, resolvePath } from "./checklist.ts";
 import { gitState, gitStateOrNone } from "./git.ts";
+import { storeFor } from "./history.ts";
 import { redact } from "./redact.ts";
 import {
   allRunItems,
@@ -380,10 +381,57 @@ function writeReport(dir: string, run: Run, state: PageState): string {
   return md;
 }
 
+/** Copies a run into the history store. Returns the warning text on failure, else null. */
+export function saveToHistory(dir: string): string | null {
+  try {
+    const { root } = gitStateOrNone(dir);
+    if (!root) return "not inside a git repo";
+    storeFor(root).save(dir);
+    return null;
+  } catch (e) {
+    return (e as Error).message;
+  }
+}
+
+function saveOrWarn(dir: string): void {
+  const warning = saveToHistory(dir);
+  if (warning) console.error(`Note: run not saved to history: ${warning}`);
+}
+
+export function cmdHistory(args: Args): number {
+  const [sub, target] = args.positional;
+  if (sub === "save" && target) {
+    const dir = runDir(target);
+    loadRun(dir);
+    const warning = saveToHistory(dir);
+    if (warning) {
+      console.error(`Run not saved to history: ${warning}`);
+      return 1;
+    }
+    console.log(`Saved ${basename(dir)} to history.`);
+    return 0;
+  }
+  if (sub === "list") {
+    const { root } = gitStateOrNone(process.cwd());
+    const runs = root ? storeFor(root).list() : [];
+    if (!runs.length) {
+      console.log("No saved runs for this repo.");
+      return 0;
+    }
+    for (const r of runs) {
+      console.log(`${r.name}  ${r.branch}  ${r.commit.slice(0, 7)}  ${r.title}${r.release ? " (release)" : ""}`);
+    }
+    return 0;
+  }
+  console.error("Usage: history save <run> | history list");
+  return 2;
+}
+
 export function cmdReport(args: Args): number {
   const dir = runDir(args.positional[0] ?? ".");
   const run = loadRun(dir);
   const md = writeReport(dir, run, readState(dir));
+  saveOrWarn(dir);
   process.stdout.write(md);
   console.error(`\nWrote ${join(dir, "report.md")}`);
   return 0;
@@ -411,6 +459,7 @@ export async function cmdServeRun(args: Args, agent: string): Promise<number> {
       writeFileSync(join(dir, "page-state.json"), JSON.stringify({ ...state }, null, 2));
       if (finished) writeFileSync(join(dir, "finished"), new Date().toISOString() + "\n");
       writeReport(dir, run, state);
+      if (finished) saveOrWarn(dir);
     },
   });
   const c = buildReport(run, readState(dir), g.commit, g.dirty).counts;

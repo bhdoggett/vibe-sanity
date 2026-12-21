@@ -17,6 +17,8 @@
 //   node cli.ts serve    <run> [--port 0] [--no-open] [--timeout-hours 12]
 //   node cli.ts report   <run>                                    write and print report.md
 //   node cli.ts render   <run> [--output <html>]
+//   node cli.ts history  save <run>                               copy a run into this repo's saved history
+//   node cli.ts history  list                                     the saved runs for this repo
 //   node cli.ts share    <run> [--pr <number>] [--dry-run] [--upload-evidence]
 //
 // serve, render, report and share validate the whole run.json first and
@@ -47,6 +49,7 @@ import {
   cmdImport,
   cmdInit,
   cmdRenderRun,
+  cmdHistory,
   cmdReport,
   cmdRun,
   cmdServeRun,
@@ -148,6 +151,7 @@ async function main(): Promise<number> {
     case "attach": return cmdAttach(args);
     case "import": return cmdImport(args);
     case "report": return cmdReport(args);
+    case "history": return cmdHistory(args);
     case "share": return cmdShare(args);
     case "serve":
       if (!target) return usage();

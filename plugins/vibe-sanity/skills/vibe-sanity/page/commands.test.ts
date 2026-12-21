@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -13,8 +13,11 @@ function sh(cwd: string, cmd: string, ...args: string[]) {
   return r.stdout.trim();
 }
 
+// No test may write to the real history store: every call gets a temp one.
+const DATA = mkdtempSync(join(tmpdir(), "vs-data-"));
+
 function cli(cwd: string, env: Record<string, string>, ...args: string[]) {
-  const r = spawnSync(process.execPath, [CLI, ...args], { cwd, encoding: "utf8", env: { ...process.env, ...env } });
+  const r = spawnSync(process.execPath, [CLI, ...args], { cwd, encoding: "utf8", env: { ...process.env, VIBE_SANITY_DATA: DATA, ...env } });
   return { code: r.status, out: r.stdout, err: r.stderr };
 }
 
@@ -259,4 +262,41 @@ test("cli with no command prints the help", () => {
   assert.equal(r.code, 2);
   assert.match(r.err, /node cli\.ts add +<run> --section/);
   assert.match(r.err, /kinds: http, recording/);
+});
+
+const cantBlockWrites = process.platform === "win32" || process.getuid?.() === 0 ? "chmod can't block writes here (root or Windows)" : false;
+
+test("report saves the run to history and history list shows it", () => {
+  const { repo, dir } = setup();
+  const data = mkdtempSync(join(tmpdir(), "vs-data-"));
+  assert.match(cli(repo, { VIBE_SANITY_DATA: data }, "history", "list").out, /No saved runs for this repo\./);
+  assert.equal(cli(repo, { VIBE_SANITY_DATA: data }, "report", dir).code, 0);
+  const sha = sh(repo, "git", "rev-parse", "--short=7", "HEAD");
+  const list = cli(repo, { VIBE_SANITY_DATA: data }, "history", "list");
+  assert.equal(list.code, 0, list.err);
+  assert.match(list.out, new RegExp(`feature-lock-${sha}\\s+feature/lock\\s+${sha}\\s+Lock toggle`));
+});
+
+test("history save copies the run into the store", () => {
+  const { repo, dir } = setup();
+  const data = mkdtempSync(join(tmpdir(), "vs-data-"));
+  const r = cli(repo, { VIBE_SANITY_DATA: data }, "history", "save", dir);
+  assert.equal(r.code, 0, r.err);
+  const [id] = readdirSync(join(data, "repos"));
+  const name = readdirSync(join(data, "repos", id, "runs"))[0];
+  assert.ok(existsSync(join(data, "repos", id, "runs", name, "run.json")));
+});
+
+test("a store that can't be written warns but never fails report", { skip: cantBlockWrites }, () => {
+  const { repo, dir } = setup();
+  const data = mkdtempSync(join(tmpdir(), "vs-data-"));
+  chmodSync(data, 0o500);
+  try {
+    const r = cli(repo, { VIBE_SANITY_DATA: data }, "report", dir);
+    assert.equal(r.code, 0, r.err);
+    assert.ok(existsSync(join(dir, "report.md")));
+    assert.match(r.err, /not saved to history/);
+  } finally {
+    chmodSync(data, 0o700);
+  }
 });
