@@ -99,6 +99,34 @@ test("Bitbucket follows pages and sends the right query and auth", async () => {
   );
 });
 
+test("Bitbucket refuses a next link to another origin", async () => {
+  let other = 0;
+  await withServer(
+    (_req, res) => {
+      other++;
+      res.end("{}");
+    },
+    async (otherBase) => {
+      await withServer(
+        (_req, res) => {
+          res.setHeader("content-type", "application/json");
+          res.end(JSON.stringify({ values: [], next: `${otherBase}/steal` }));
+        },
+        async (base) => {
+          const h = hostFor(bbRef, {
+            VIBE_SANITY_BITBUCKET_API: base,
+            VIBE_SANITY_BITBUCKET_EMAIL: "me@x.io",
+            VIBE_SANITY_BITBUCKET_TOKEN: "sekret",
+          });
+          assert.ok("mergedPrs" in h);
+          await assert.rejects(h.mergedPrs("2026-12-01T00:00:00Z"), { message: "Bitbucket: bad response" });
+        },
+      );
+    },
+  );
+  assert.equal(other, 0);
+});
+
 test("Bitbucket 401 error leaks no credentials", async () => {
   await withServer(
     (_req, res) => {

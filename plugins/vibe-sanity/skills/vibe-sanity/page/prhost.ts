@@ -69,7 +69,7 @@ function bitbucketHost(ref: { workspace: string; repo: string }, creds: Bitbucke
       for (let pages = 0; next && pages < 200; pages++) {
         let res: Response;
         try {
-          res = await fetch(next, { headers: { Authorization: auth, Accept: "application/json" } });
+          res = await fetch(next, { headers: { Authorization: auth, Accept: "application/json" }, redirect: "error" });
         } catch (e) {
           const code = (e as { cause?: { code?: unknown } }).cause?.code ?? (e as { code?: unknown }).code;
           throw new Error(`Bitbucket: ${typeof code === "string" ? code : "request failed"}`);
@@ -86,7 +86,16 @@ function bitbucketHost(ref: { workspace: string; repo: string }, creds: Bitbucke
           if (!hash) continue;
           out.push({ number: v.id, title: v.title, branch: v.source?.branch?.name ?? "", mergeCommit: hash });
         }
-        next = body.next;
+        if (body.next) {
+          let resolved: URL;
+          try {
+            resolved = new URL(body.next, `${api}/`);
+          } catch {
+            throw new Error("Bitbucket: bad response");
+          }
+          if (resolved.origin !== new URL(api).origin) throw new Error("Bitbucket: bad response");
+          next = resolved.href;
+        } else next = undefined;
       }
       return out;
     },
