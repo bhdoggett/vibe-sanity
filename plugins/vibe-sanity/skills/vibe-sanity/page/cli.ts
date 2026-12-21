@@ -4,6 +4,7 @@
 // A run folder (.vibe-sanity/runs/<branch>-<sha>/) holds one verification run:
 //
 //   node cli.ts init     [--title <text>] [--repo <dir>]          make the run folder, print its path
+//   node cli.ts init     --since <ref> [--title <text>]           a release run from the saved runs of PRs merged since <ref>
 //   node cli.ts validate <run>                                    list every problem with run.json
 //   node cli.ts set      <run> <item-id> <status> [--note <text>] set a status; refused without the evidence it needs
 //   node cli.ts add      <run> --section <heading> --id <id> --text <text> [--surface ui|api|cli|other]
@@ -61,7 +62,7 @@ import {
 import { cmdShare } from "./share.ts";
 import { openInBrowser, servePage } from "./server.ts";
 
-const VALUED = ["results", "port", "agent", "output", "timeout-hours", "title", "repo", "note", "item", "kind", "summary", "path", "text", "origin", "pr", "id", "section", "surface"];
+const VALUED = ["results", "port", "agent", "output", "timeout-hours", "title", "repo", "note", "item", "kind", "summary", "path", "text", "origin", "pr", "id", "section", "surface", "since"];
 
 const [command, ...rest] = process.argv.slice(2);
 const args = parseArgs(rest, VALUED);
@@ -143,7 +144,7 @@ async function serveMarkdown(source: string): Promise<number> {
 async function main(): Promise<number> {
   const target = args.positional[0];
   switch (command) {
-    case "init": return cmdInit(args);
+    case "init": return await cmdInit(args);
     case "validate": return cmdValidate(args);
     case "set": return cmdSet(args);
     case "add": return cmdAdd(args);

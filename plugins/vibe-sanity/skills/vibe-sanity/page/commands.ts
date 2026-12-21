@@ -8,7 +8,8 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, wr
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { type PageState, parsePageState, parseResults, renderHtml, resolvePath } from "./checklist.ts";
-import { gitState, gitStateOrNone } from "./git.ts";
+import { commitExists, type GitState, gitState, gitStateOrNone, isAncestor, resolveRef } from "./git.ts";
+import { buildRelease, findSources } from "./release.ts";
 import { storeFor } from "./history.ts";
 import { redact } from "./redact.ts";
 import {
@@ -100,8 +101,9 @@ function readState(dir: string): PageState {
 // ---------- init ----------
 
 /** Creates the run folder for the current branch and commit, and prints its path. */
-export function cmdInit(args: Args): number {
+export async function cmdInit(args: Args): Promise<number> {
   const g = gitState(str(args, "repo") ?? process.cwd());
+  if (args.flags.since !== undefined) return initRelease(args, g);
   const root = join(g.root, ".vibe-sanity");
   const dir = join(g.root, RUNS_DIR, runFolderName(g.branch, g.commit));
   mkdirSync(join(dir, "evidence"), { recursive: true });
@@ -115,6 +117,61 @@ export function cmdInit(args: Args): number {
   const title = str(args, "title") ?? `${g.branch} — verification`;
   writeRaw(dir, newRun({ title, branch: g.branch, commit: g.commit, dirty: g.dirty }));
   console.log(dir);
+  if (g.dirty) console.error("Note: the tree has uncommitted changes; the report will say so.");
+  return 0;
+}
+
+/**
+ * init --since <ref>: a release run filled from the saved runs of the PRs
+ * merged in <ref>..HEAD. Checks the ref before making any folder.
+ */
+async function initRelease(args: Args, g: GitState): Promise<number> {
+  const ref = str(args, "since") ?? "";
+  if (!ref) {
+    console.error("--since needs a git ref, for example the last release tag");
+    return 1;
+  }
+  const since = resolveRef(g.root, ref);
+  if (!since || !commitExists(g.root, since)) {
+    console.error(`--since ${ref} is not a commit in this repo`);
+    return 1;
+  }
+  if (!isAncestor(g.root, since, g.commit)) {
+    console.error(`--since ${ref} (${since.slice(0, 7)}) is not an ancestor of HEAD; give a ref this branch was built on`);
+    return 1;
+  }
+  const name = runFolderName(g.branch, g.commit);
+  const dir = join(g.root, RUNS_DIR, name);
+  if (existsSync(join(dir, "run.json"))) {
+    console.error(`run.json already exists for ${g.branch} at ${g.commit.slice(0, 7)}; remove ${dir} to start a release run there`);
+    return 1;
+  }
+  const store = storeFor(g.root);
+  const sources = await findSources(g.root, since, g.commit, store, process.env);
+
+  mkdirSync(join(dir, "evidence"), { recursive: true });
+  const root = join(g.root, ".vibe-sanity");
+  if (!existsSync(join(root, ".gitignore"))) writeFileSync(join(root, ".gitignore"), "*\n");
+  const title = str(args, "title") ?? `${g.branch} — release since ${ref}`;
+  const base = newRun({ title, branch: g.branch, commit: g.commit, dirty: g.dirty });
+  const { run, start } = buildRelease(base, dir, ref, sources, g.root);
+  writeRaw(dir, run);
+  store.writeStart(name, start);
+
+  console.log(dir);
+  const lines = [`Release run since ${ref} (${since.slice(0, 7)}). ${sources.hostNote}.`];
+  if (sources.prs.length === 0) lines.push("No PRs found in the range.");
+  for (const pr of sources.prs) {
+    const used = sources.runs.filter((r) => r.pr === pr).map((r) => r.name);
+    const named = pr.title === pr.branch ? pr.branch : `${pr.title} (${pr.branch})`;
+    const head = pr.number !== undefined ? `PR #${pr.number}: ${named}` : pr.branch;
+    lines.push(`  ${head}: ${used.length ? `saved runs ${used.join(", ")}` : "no saved runs"}`);
+  }
+  const carried = start.checks.filter((c) => c.carried).length;
+  lines.push(`Carried ${carried} of ${start.checks.length} checks; ${start.checks.length - carried} to run again.`);
+  if (sources.unmatched.length === 0) lines.push("Commits not matched to a PR: none.");
+  else lines.push(`Commits not matched to a PR (${sources.unmatched.length}):`, ...sources.unmatched.map((u) => `  ${u}`));
+  console.error(lines.join("\n"));
   if (g.dirty) console.error("Note: the tree has uncommitted changes; the report will say so.");
   return 0;
 }
