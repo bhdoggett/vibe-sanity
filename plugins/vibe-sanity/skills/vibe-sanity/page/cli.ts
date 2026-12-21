@@ -29,6 +29,7 @@ import {
   summarize,
   summaryMarkdown,
 } from "./checklist.ts";
+import { requestAllowed } from "./guard.ts";
 
 const USAGE = `usage:
   node cli.ts serve  <checklist.md> [--results <json>] [--port 0] [--agent <name>] [--no-open] [--timeout-hours 12]
@@ -163,7 +164,12 @@ async function serve(): Promise<void> {
   const timeoutHours = Number(flag("timeout-hours") ?? 12);
   const timer = setTimeout(() => finish("timeout"), timeoutHours * 3_600_000);
 
+  let port = Number(flag("port") ?? 0);
   const server = createServer(async (req, res) => {
+    // Only the page itself may talk to this server; see guard.ts.
+    if (!requestAllowed({ method: req.method ?? "", host: req.headers.host, origin: req.headers.origin, port })) {
+      return void res.writeHead(403).end("forbidden");
+    }
     const path = new URL(req.url ?? "/", "http://localhost").pathname;
     if (req.method === "GET" && path === "/") {
       return void res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(html);
@@ -191,10 +197,10 @@ async function serve(): Promise<void> {
     res.writeHead(404).end("not found");
   });
 
-  const port = Number(flag("port") ?? 0);
   await new Promise<void>((ready) => server.listen(port, "127.0.0.1", ready));
   const address = server.address();
-  const url = `http://127.0.0.1:${typeof address === "object" && address ? address.port : port}/`;
+  if (typeof address === "object" && address) port = address.port;
+  const url = `http://127.0.0.1:${port}/`;
   await write(false);
   console.log(`Serving ${list.title} at ${url}`);
   console.log(`Results: ${markdownPath}`);
