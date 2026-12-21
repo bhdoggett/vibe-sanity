@@ -144,9 +144,6 @@ updates it on later shares; recordings are uploaded only with
   session and posts the proof to the PR. vibe-sanity overlaps on recordings
   and PR comments, and adds the independent reviewer, the enforced evidence
   rules, and the list of what wasn't checked.
-- Prova, from the same space of agent-evidence tools, likewise focuses on
-  proving what worked; vibe-sanity's emphasis is what wasn't checked and
-  what a person should still look at.
 
 ## Personal setup
 
@@ -167,7 +164,7 @@ Installing copies the plugin into Claude Code's plugin cache, so after an edit
 run `/plugin marketplace update vibe-sanity` and reinstall (or bump the
 version in `plugin.json`) to pick it up.
 
-Tests: `node --test plugins/vibe-sanity/skills/vibe-sanity/page/`.
+Tests: `node --test 'plugins/vibe-sanity/skills/vibe-sanity/page/*.test.ts'`.
 Design: [docs/design.md](docs/design.md).
 
 ## License

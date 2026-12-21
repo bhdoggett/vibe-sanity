@@ -9,7 +9,7 @@ This revises the "agent verification checklist" draft against what this repo alr
 
 Coding agents say "tested" when the work is partly tested or not tested at all. A reviewer can't easily tell what was checked, how, and what was skipped.
 
-Tools such as Prova and ProofShot record evidence that something works. vibe-sanity also answers: **what wasn't checked, and what should a person still look at?**
+Tools such as ProofShot record evidence that something works. vibe-sanity also answers: **what wasn't checked, and what should a person still look at?**
 
 ## What it does
 
