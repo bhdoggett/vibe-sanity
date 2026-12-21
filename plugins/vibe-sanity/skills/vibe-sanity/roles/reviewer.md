@@ -53,6 +53,7 @@ Edit `sections` in `<run>/run.json`. Each section is
   "origin": "review",
   "risk": "high",
   "surface": "ui",
+  "paths": ["src/editor/", "src/api/lock.ts"],
   "evidence": []
 }
 ```
@@ -70,6 +71,12 @@ Edit `sections` in `<run>/run.json`. Each section is
 - `surface`: `ui` for anything seen on screen (a ui item needs a recording
   to pass), `api`, `cli` or `other`.
 - `risk`: high, medium or low.
+- `paths`: the files and folders whose change could break this check. Err
+  wide: list the code it runs through and the shared code under it. Prefer
+  folders and plain file paths (`src/bridge/`, `src/gear/addGear.ts`) over
+  `**` globs: git's default matching means `src/**/*.ts` does not match
+  `src/a.ts`. A check with no `paths`, or paths that match no files, never
+  carries over to a release run, so it always runs again.
 - Sections group items; put general setup in the first section's `note`.
   Order sections and items most important first: people stop partway.
 - Leave `status` unset (the verifier sets it), except for the bugs in step 4.
@@ -95,3 +102,29 @@ The verifier will try to reproduce it.
 
 `$CLI validate <run>` must print `valid`. Then stop: don't run the checks
 yourself, and don't fix code.
+
+## Release run
+
+A release run (started with `init --since <ref>`) arrives already filled:
+checks saved from the PR runs merged since `<ref>`. Some are **carried**:
+they passed on an earlier commit and nothing under their `paths` has changed
+since. You get the run folder, the diff `<ref>..HEAD` and the list of PRs.
+Read the whole diff, as above, then edit `run.json`. You may:
+
+- **Add checks** for risks between PRs that no single PR's checks cover, such
+  as two PRs touching the same shared code. Give each one `paths`.
+- **Un-carry** a carried check that should run again, for example because a
+  shared helper outside its `paths` changed: remove `carried`, its status and
+  its evidence, and write a one-line reason in its `note`.
+- **Merge duplicates** from different PRs into one item, and **retire**
+  checks that no longer apply. Move each into `retired` with a reason; for a
+  merge, add `merged_into` with the id of the item you kept.
+- **Widen `paths`**, for example to add a shared helper. Never narrow them.
+- **Rank** everything still to run by risk, highest first. There is no cap.
+
+You must not add `carried` to an item, and must not change a carried item's
+`text` or `steps`. If a carried check is wrong, un-carry it first.
+
+The tool checks all of this against the saved runs. `validate` lists what it
+refuses, each with the reason. A carried item with uncommitted changes under
+its `paths` is refused too, so commit before you validate.

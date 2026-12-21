@@ -102,6 +102,34 @@ for a fork's PR; a public repo also needs `--public`): they go to a
 `vibe-sanity-evidence` branch through the API, without touching the
 checkout.
 
+## Release runs
+
+To check everything merged since a release, start the run from the saved runs
+of those PRs, not from nothing:
+
+```bash
+$CLI init --since <ref> --title "<title>"
+```
+
+(`<ref>` is a tag, branch or commit.) Checks that passed on an earlier PR and
+whose files haven't changed come in already passed, as "carried over"; the
+rest come in without a status. Then follow the normal flow above. Give the
+reviewer the diff `<ref>..HEAD` and tell it to follow the "Release run"
+section of `$SKILL/roles/reviewer.md`. The verifier runs every item without a
+status, as always. Commit before `validate`: a carried check with uncommitted
+changes under its paths is refused.
+
+Runs are saved to a history outside the repo when the person presses Done and
+on `report`: `~/.local/share/vibe-sanity`, or `$VIBE_SANITY_DATA` or
+`$XDG_DATA_HOME/vibe-sanity`. Nothing is added to the repo or its
+`.gitignore`.
+
+PRs are found through `gh` for GitHub. For Bitbucket Cloud, set the email in
+`VIBE_SANITY_BITBUCKET_EMAIL`, `BITBUCKET_EMAIL` or `BB_EMAIL`, and the API
+token in `VIBE_SANITY_BITBUCKET_TOKEN`, `BITBUCKET_API_TOKEN` or the macOS
+keychain item `bitbucket-api-token`. The token needs read access to pull
+requests and repositories only.
+
 ## Agents without sub-agents
 
 If you can't start a sub-agent, run the roles as separate steps: finish
@@ -115,6 +143,7 @@ knows the review was not independent.
 
 ```
 $CLI init     [--title <text>]                        start a run; prints its folder
+$CLI init     --since <ref> [--title <text>]          a release run from the saved runs since <ref>
 $CLI validate <run>                                   every problem with run.json
 $CLI set      <run> <item> <status> [--note <text>]   refused without the evidence the status needs
 $CLI add      <run> --section <heading> --id <id> --text <text>   a "Found while verifying" item
@@ -124,6 +153,8 @@ $CLI import   <run> <runner results.json>             recordings and statuses fr
 $CLI serve    <run> [--agent <name>] [--no-open]
 $CLI report   <run>
 $CLI render   <run> [--output <html>]                 a static page, no saving back
+$CLI history  save <run>                              copy a run into this repo's saved history
+$CLI history  list                                    the saved runs for this repo
 $CLI share    <run> [--dry-run] [--upload-evidence [--public]] [--pr <n>]
 ```
 

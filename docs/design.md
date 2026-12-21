@@ -222,7 +222,7 @@ Automated tests for every enforced rule: status requirements, evidence rules, sh
 
 ## Open questions for the owner
 
-1. Should `.vibe-sanity/` be gitignored by default, or should teams be able to commit runs?
+1. Should `.vibe-sanity/` be gitignored by default, or should teams be able to commit runs? **Answered** by the check-history spec (`docs/superpowers/specs/2026-12-21-check-history-design.md`): saved runs live in a local store outside the repo, with no repo changes.
 2. Is 5 to 12 items the right range, or should it scale with diff size?
 3. Should a "Found in review" item the verifier can't reproduce become `pass`, or a new status such as `not_reproduced`?
 4. Who starts the reviewer: the implementer automatically when it thinks it's done, or only when the person asks?
