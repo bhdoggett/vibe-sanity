@@ -11,7 +11,7 @@ import { type PageState, parsePageState, parseResults, renderHtml, resolvePath }
 import { commitExists, type GitState, gitState, gitStateOrNone, isAncestor, pathsDirty, resolveRef } from "./git.ts";
 import { checkCarried } from "./carry.ts";
 import { buildRelease, findSources } from "./release.ts";
-import { storeFor } from "./history.ts";
+import { type ReleaseStart, storeFor } from "./history.ts";
 import { redact } from "./redact.ts";
 import {
   allRunItems,
@@ -197,14 +197,33 @@ async function initRelease(args: Args, g: GitState): Promise<number> {
   const store = storeFor(g.root);
   const sources = await findSources(g.root, since, g.commit, store, process.env);
 
-  mkdirSync(join(dir, "evidence"), { recursive: true });
-  const root = join(g.root, ".vibe-sanity");
-  if (!existsSync(join(root, ".gitignore"))) writeFileSync(join(root, ".gitignore"), "*\n");
-  const title = str(args, "title") ?? `${g.branch} — release since ${ref}`;
-  const base = newRun({ title, branch: g.branch, commit: g.commit, dirty: g.dirty });
-  const { run, start } = buildRelease(base, dir, ref, sources, g.root);
-  writeRaw(dir, run);
-  store.writeStart(name, start);
+  // The start goes to the store before run.json is written, and any failure
+  // takes back what this call made: never a run whose start is missing.
+  const existed = existsSync(dir);
+  let run: Run;
+  let start: ReleaseStart;
+  try {
+    mkdirSync(join(dir, "evidence"), { recursive: true });
+    const root = join(g.root, ".vibe-sanity");
+    if (!existsSync(join(root, ".gitignore"))) writeFileSync(join(root, ".gitignore"), "*\n");
+    const title = str(args, "title") ?? `${g.branch} — release since ${ref}`;
+    const base = newRun({ title, branch: g.branch, commit: g.commit, dirty: g.dirty });
+    ({ run, start } = buildRelease(base, dir, ref, sources, g.root));
+    store.writeStart(name, start);
+    writeRaw(dir, run);
+  } catch (e) {
+    if (existed) {
+      rmSync(join(dir, "run.json"), { force: true });
+      rmSync(join(dir, "evidence", "carried"), { recursive: true, force: true });
+    } else rmSync(dir, { recursive: true, force: true });
+    try {
+      store.removeStart(name);
+    } catch {
+      // Nothing more to take back.
+    }
+    console.error(`Release run not started: ${(e as Error).message}`);
+    return 1;
+  }
 
   console.log(dir);
   const lines = [`Release run since ${ref} (${since.slice(0, 7)}). ${sources.hostNote}.`];

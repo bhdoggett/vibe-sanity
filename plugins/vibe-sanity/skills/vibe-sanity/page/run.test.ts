@@ -298,13 +298,19 @@ test("report: a carried covered check still needs a person", () => {
   assert.match(reportMarkdown(rep), /carried over from PR #7/);
 });
 
-test("report: a carried person tick passes unless the person unticks it", () => {
+test("report: a carried person tick is carried over unless the person unticks it", () => {
   const run = makeRun([item("t", { status: "needs_human", evidence: [personTick()], paths: ["a"], carried: carriedFrom })], { since: "v1" });
   for (const state of [{}, { "0.0": { done: true, seeded: true } }]) {
     const rep = buildReport(run, state, C1, false);
-    assert.equal(rep.items[0].bucket, "passed");
+    assert.equal(rep.items[0].bucket, "carried");
     assert.equal(rep.items[0].decidedBy, "person: checked on 1111111 (carried over from PR #7)");
+    assert.equal(rep.counts.carried, 1);
+    assert.equal(rep.counts.passed, 0);
     assert.equal(rep.counts.person_checked, 1);
+    const md = reportMarkdown(rep);
+    assert.match(md, /\*\*0 failed · 0 need a person · 1 passed \(1 carried over\) · 0 skipped\*\* · 1 not covered · 1 decided by a person/);
+    assert.match(md, /### Passed \(0\)/);
+    assert.match(md, /### Carried over \(1\)\n\n- Check t\n  _ticked by a person on `1111111` \(PR #7\); evidence: person_/);
   }
   assert.equal(buildReport(run, { "0.0": { done: false } }, C1, false).items[0].bucket, "needs_person");
   assert.equal(buildReport(run, { "0.0": { problem: true } }, C1, false).items[0].bucket, "failed");
@@ -363,4 +369,20 @@ test("report: Carried over is listed whenever something is carried, since or not
   const md = reportMarkdown(buildReport(run, {}, C1, false));
   assert.match(md, /1 passed \(1 carried over\)/);
   assert.match(md, /### Carried over \(1\)\n\n- Check c/);
+});
+
+test("report: a retired check's merged_into is redacted", () => {
+  const secret = "ghp_" + "a".repeat(36);
+  const run = makeRun([item("a")], { since: "v1", retired: [{ id: "old", text: "Old check", reason: "merged", merged_into: `new-${secret}` }] });
+  const md = reportMarkdown(buildReport(run, {}, C1, false));
+  assert.ok(!md.includes(secret));
+  assert.match(md, /- Old check: merged \(merged into new-\[redacted\]\)/);
+});
+
+test("origin person goes only with kind person, and kind person only with origin person", () => {
+  const carried = { run: "f-1111111", branch: "f", commit: C1 };
+  const check = (e: Evidence) => validateRun(makeRun([item("a", { status: "pass", evidence: [ev("http"), e], paths: ["a"], carried })], { since: "v1" }), { dir: runDirWith(), files: false });
+  assert.ok(check(ev("http", { origin: "person" })).includes("item a evidence 2: origin person is only for person evidence"));
+  assert.ok(check(ev("person", { origin: "verifier", text: undefined })).includes("item a evidence 2: person evidence must have origin person"));
+  assert.deepEqual(check(ev("person", { origin: "person", text: undefined })), []);
 });

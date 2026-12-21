@@ -660,3 +660,27 @@ test("init --since keeps a PR verified before the since commit but merged after 
   assert.deepEqual(ids, ["f-works"]);
   assert.ok(allRunItems(run)[0].carried, "an unchanged pass still carries");
 });
+
+const cantBlockWrites = process.platform === "win32" || process.getuid?.() === 0 ? "chmod can't block writes here (root or Windows)" : false;
+
+test("init --since that can't write its start leaves no run behind, and can be run again", { skip: cantBlockWrites }, () => {
+  const r = githubRepo();
+  const data = mkdtempSync(join(tmpdir(), "vs-data-"));
+  savePrRuns(storeFor(r.root, { VIBE_SANITY_DATA: data }), r);
+  const env = { VIBE_SANITY_DATA: data, VIBE_SANITY_GH: r.gh };
+  const repoDir = join(data, "repos", git(r.root, "rev-list", "--max-parents=0", "HEAD"));
+  const dir = join(r.root, ".vibe-sanity", "runs", runFolderName("main", r.head));
+  chmodSync(repoDir, 0o500);
+  let res;
+  try {
+    res = cli(r.root, env, "init", "--since", "v1");
+  } finally {
+    chmodSync(repoDir, 0o700);
+  }
+  assert.notEqual(res.code, 0);
+  assert.equal(res.out, "");
+  assert.ok(!existsSync(dir), "no half-made run folder");
+  const again = cli(r.root, env, "init", "--since", "v1");
+  assert.equal(again.code, 0, again.err);
+  assert.equal(cli(r.root, env, "validate", again.out.trim()).code, 0);
+});

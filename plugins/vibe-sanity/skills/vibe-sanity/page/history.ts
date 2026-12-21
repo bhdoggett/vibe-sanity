@@ -52,6 +52,8 @@ export interface HistoryStore {
   read(name: string): { run: Run; state: PageState; dir: string } | undefined;
   writeStart(runName: string, start: ReleaseStart): void;
   readStart(runName: string): ReleaseStart | undefined;
+  /** Forgets a release run's start; nothing happens when there is none. */
+  removeStart(runName: string): void;
 }
 
 /** Where the store lives: $VIBE_SANITY_DATA, else $XDG_DATA_HOME/vibe-sanity, else ~/.local/share/vibe-sanity. */
@@ -193,6 +195,10 @@ export class LocalHistoryStore implements HistoryStore {
     const file = this.startFile(runName);
     mkdirSync(dirname(file), { recursive: true });
     writeFileSync(file, JSON.stringify(start, null, 2) + "\n");
+  }
+
+  removeStart(runName: string): void {
+    rmSync(this.startFile(runName), { force: true });
   }
 
   readStart(runName: string): ReleaseStart | undefined {

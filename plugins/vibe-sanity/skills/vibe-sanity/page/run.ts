@@ -241,6 +241,8 @@ export function validateRun(raw: unknown, opts: ValidateOptions): string[] {
         if (!EVIDENCE_KINDS.includes(e.kind)) return p(ew, `kind must be one of ${EVIDENCE_KINDS.join(", ")}`);
         kinds.add(e.kind);
         if (!EVIDENCE_ORIGINS.includes(e.origin)) p(ew, `origin must be one of ${EVIDENCE_ORIGINS.join(", ")}`);
+        if (e.origin === "person" && e.kind !== "person") p(ew, "origin person is only for person evidence");
+        if (e.kind === "person" && e.origin !== "person") p(ew, "person evidence must have origin person");
         if (!isText(e.summary)) p(ew, "summary is required");
         if (typeof e.commit !== "string" || !SHA.test(e.commit)) p(ew, "commit must be the git sha it was taken on");
         if (e.text !== undefined && typeof e.text !== "string") p(ew, "text must be text");
@@ -447,7 +449,7 @@ export function buildReport(run: Run, state: PageState, head: string, headDirty:
       else if (isCarriedTick(item)) {
         // The earlier run's tick holds until the person unticks it here.
         if (person?.done === false) [bucket, decidedBy] = ["needs_person", "carried tick unticked"];
-        else [bucket, decidedBy] = ["passed", `person: checked on ${item.carried!.commit.slice(0, 7)} (carried over from ${carriedFrom(item.carried!)})`];
+        else [bucket, decidedBy] = ["carried", `person: checked on ${item.carried!.commit.slice(0, 7)} (carried over from ${carriedFrom(item.carried!)})`];
       } else {
         const st = item.status;
         bucket = st === "pass" ? (item.carried ? "carried" : "passed")
@@ -503,12 +505,15 @@ function reportLine(r: ReportItem, link: EvidenceLink): string {
     r.mark.dirty ? "uncommitted changes" : "",
   ].filter(Boolean);
   let status = it.status ? STATUS_LABEL[it.status] : "not run";
-  if (it.carried) {
+  const carriedTick = r.bucket === "carried" && isCarriedTick(it);
+  if (carriedTick) {
+    status = `ticked by a person on \`${it.carried!.commit.slice(0, 7)}\` (${carriedFrom(it.carried!)})`;
+  } else if (it.carried) {
     status = it.status === "pass"
       ? `passed on \`${it.carried.commit.slice(0, 7)}\` (${carriedFrom(it.carried)})`
       : `${status}; carried over from ${carriedFrom(it.carried)}`;
   }
-  const decided = r.decidedBy.startsWith("person")
+  const decided = carriedTick ? status : r.decidedBy.startsWith("person")
     ? r.decidedBy.includes("carried over") ? r.decidedBy : `${r.decidedBy}; verifier: ${status}`
     : status;
   const kinds = [...new Set(it.evidence.map((e) => e.kind))];
@@ -565,7 +570,7 @@ export function reportMarkdown(rep: Report, link: EvidenceLink = () => undefined
   if (run.retired?.length) {
     lines.push(`### Retired (${run.retired.length})`, "");
     lines.push(
-      run.retired.map((r) => `- ${redact(r.text)}: ${redact(r.reason)}${r.merged_into ? ` (merged into ${r.merged_into})` : ""}`).join("\n"),
+      run.retired.map((r) => `- ${redact(r.text)}: ${redact(r.reason)}${r.merged_into ? ` (merged into ${redact(r.merged_into)})` : ""}`).join("\n"),
       "",
     );
   }
