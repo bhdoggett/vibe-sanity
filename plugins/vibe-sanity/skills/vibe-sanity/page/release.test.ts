@@ -632,3 +632,31 @@ test("removing since from a release run does not drop its starting checks", () =
   refused(t.check("validate"), /check lock-menu from .* is missing: keep it or retire it with a reason/);
   refused(t.check("report"), /check lock-menu from .* is missing/);
 });
+
+test("init --since keeps a PR verified before the since commit but merged after it", () => {
+  const root = mkdtempSync(join(tmpdir(), "vs-rel-"));
+  git(root, "init", "-q", "-b", "main");
+  commitFile(root, "README", "readme\n");
+  git(root, "checkout", "-q", "-b", "feat");
+  const F = commitFile(root, "src/f.ts", "f\n");
+  git(root, "checkout", "-q", "main");
+  commitFile(root, "other.txt", "o\n");
+  git(root, "tag", "v1");
+  git(root, "merge", "-q", "--no-ff", "feat", "-m", "Merge branch 'feat'");
+  const v1Time = Date.parse(git(root, "log", "-1", "--format=%cI", "v1"));
+  const before = new Date(v1Time - 3600_000).toISOString();
+
+  const data = mkdtempSync(join(tmpdir(), "vs-data-"));
+  const store = storeFor(root, { VIBE_SANITY_DATA: data });
+  // Verified an hour before v1 was tagged; merged after.
+  saveSnapshot(store, snapRun("feat", F, [{ id: "f-works", text: "F works", origin: "review", status: "pass", paths: ["src/f.ts"], evidence: [logEv("f.log", "ok\n", F)] }], { created_at: before }), { "f.log": "ok\n" });
+  // A snapshot whose commit is not in this repo still falls back to the date.
+  saveSnapshot(store, snapRun("feat", "d".repeat(40), [{ id: "gone", text: "Gone", origin: "review", evidence: [] }], { created_at: before }));
+
+  const res = cli(root, { VIBE_SANITY_DATA: data }, "init", "--since", "v1");
+  assert.equal(res.code, 0, res.err);
+  const run: Run = JSON.parse(readFileSync(join(res.out.trim(), "run.json"), "utf8"));
+  const ids = allRunItems(run).map((i) => i.id);
+  assert.deepEqual(ids, ["f-works"]);
+  assert.ok(allRunItems(run)[0].carried, "an unchanged pass still carries");
+});

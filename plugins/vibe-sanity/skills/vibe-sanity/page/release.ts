@@ -6,7 +6,7 @@
 import { copyFileSync, existsSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { carryDecision, newestResult } from "./carry.ts";
-import { commitDate, commitsInRange, isAncestor, mergeMessages, originUrl, pathsDirty } from "./git.ts";
+import { commitDate, commitExists, commitsInRange, isAncestor, mergeMessages, originUrl, pathsDirty } from "./git.ts";
 import type { HistoryStore, ReleaseStart, SavedRunInfo, StartCheck } from "./history.ts";
 import { detectHost, hostFor, matchPrs } from "./prhost.ts";
 import { allRunItems, insideRun, sha256File } from "./run.ts";
@@ -91,10 +91,16 @@ export async function findSources(
     if (!known(m.branch)) prs.push({ ...(m.number !== undefined ? { number: m.number } : {}), title: m.branch, branch: m.branch, sha: c.sha });
   }
 
-  // Saved PR runs (never release runs) created after the since commit, so a
-  // reused branch name from before doesn't come in.
+  // Saved PR runs (never release runs) not from before the since commit, so a
+  // reused branch name from before doesn't come in. Decided by ancestry: a PR
+  // verified before the since commit but merged after it still counts. Only
+  // when the snapshot's commit is not in this repo does its date decide.
   const after = time(commitDate(root, sinceSha));
-  const saved = store.list().filter((i) => !i.release && time(i.created_at) >= after);
+  const saved = store.list().filter((i) => {
+    if (i.release) return false;
+    if (commitExists(root, i.commit)) return !isAncestor(root, i.commit, sinceSha);
+    return time(i.created_at) >= after;
+  });
 
   // Saved runs whose commit landed in the range as it is (a fast-forward).
   const ancestors: string[] = [];
