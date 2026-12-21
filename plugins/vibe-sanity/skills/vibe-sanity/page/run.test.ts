@@ -178,8 +178,14 @@ test("the page shows found items, older-commit marks and one-context runs", () =
   assert.equal(list.sections[0].items[0].text, "**Found in review:** Check f");
   assert.equal(list.sections[0].items[0].agent?.note, "null deref (checked on 1111111)");
   assert.match(list.intro.join(" "), /Roles run in one context/);
-  assert.match(list.intro.join(" "), /\*\*Not covered \(lower risk\):\*\* Copy on the empty state\./);
-  assert.match(renderHtml(list), /Found in review:<\/strong> Check f/);
+  assert.deepEqual(list.notCovered, ["Copy on the empty state"]);
+  const html = renderHtml(list);
+  assert.match(html, /Found in review:<\/strong> Check f/);
+  // Not covered is a collapsed list, one bullet per check, with its count.
+  assert.match(html, /<details class="not-covered">\s*<summary>Not covered \(lower risk\) <span class="count">1<\/span><\/summary>\s*<ul><li>Copy on the empty state<\/li><\/ul>/);
+  assert.doesNotMatch(html, /<details class="not-covered" open/);
+  assert.match(renderHtml({ ...list, notCovered: [] }), /Not covered \(lower risk\):<\/strong> none listed by the reviewer\./);
+  assert.doesNotMatch(renderHtml({ ...list, notCovered: undefined }), /Not covered/);
 });
 
 test("report: a person's mark wins, counts come from the data, every section is there", () => {
