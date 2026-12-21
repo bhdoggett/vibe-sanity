@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -299,4 +299,45 @@ test("a store that can't be written warns but never fails report", { skip: cantB
   } finally {
     chmodSync(data, 0o700);
   }
+});
+
+// ---- final review fixes ----
+
+test("serve's Done does not save a run edited invalid after it was loaded, and says why", async () => {
+  const { repo, dir } = setup();
+  const data = mkdtempSync(join(tmpdir(), "vs-data-"));
+  const child = spawn(process.execPath, [CLI, "serve", dir, "--no-open"], {
+    cwd: repo,
+    env: { ...process.env, VIBE_SANITY_DATA: data },
+  });
+  let out = "";
+  let err = "";
+  child.stdout.on("data", (d) => (out += d));
+  child.stderr.on("data", (d) => (err += d));
+  const exited = new Promise<number | null>((r) => child.on("exit", (code) => r(code)));
+  const url = await new Promise<string>((resolve, reject) => {
+    const t = setInterval(() => {
+      const m = out.match(/at (http:\/\/127\.0\.0\.1:\d+\/)/);
+      if (m) {
+        clearInterval(t);
+        resolve(m[1]);
+      }
+    }, 20);
+    child.on("exit", () => reject(new Error(`serve exited: ${err}`)));
+  });
+  // After serve loaded it: a pass with no evidence.
+  const run = readRun(dir);
+  run.sections[0].items[0].status = "pass";
+  writeFileSync(join(dir, "run.json"), JSON.stringify(run, null, 2));
+  const kill = setTimeout(() => child.kill(), 20_000);
+  try {
+    const res = await fetch(new URL("finish", url), { method: "POST", headers: { origin: url.replace(/\/$/, "") } });
+    assert.equal(res.status, 204);
+    assert.equal(await exited, 0, err);
+  } finally {
+    clearTimeout(kill);
+    child.kill();
+  }
+  assert.match(err, /Note: run not saved to history: .*run\.json is not valid \(1 problem\):\n\s+- item lock-route: pass needs evidence/);
+  assert.ok(!existsSync(join(data, "repos")) || readdirSync(join(data, "repos")).every((id) => !existsSync(join(data, "repos", id, "runs"))));
 });

@@ -488,9 +488,13 @@ function writeReport(dir: string, run: Run, state: PageState): string {
   return md;
 }
 
-/** Copies a run into the history store. Returns the warning text on failure, else null. */
+/**
+ * Copies a run into the history store, after checking it again: run.json may
+ * have changed since it was loaded. Returns the warning text on failure, else null.
+ */
 export function saveToHistory(dir: string): string | null {
   try {
+    loadRunChecked(dir);
     const { root } = gitStateOrNone(dir);
     if (!root) return "not inside a git repo";
     storeFor(root).save(dir);
