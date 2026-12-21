@@ -498,7 +498,7 @@ export function cmdHistory(args: Args): number {
   const [sub, target] = args.positional;
   if (sub === "save" && target) {
     const dir = runDir(target);
-    loadRun(dir);
+    loadRunChecked(dir);
     const warning = saveToHistory(dir);
     if (warning) {
       console.error(`Run not saved to history: ${warning}`);

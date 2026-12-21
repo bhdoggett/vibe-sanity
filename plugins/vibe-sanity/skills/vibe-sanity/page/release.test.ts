@@ -571,3 +571,14 @@ test("share refuses a release run whose carried item does not hold up", () => {
   t.edit((_run, items) => { items.find((i) => i.id === "lock-route")!.paths = ["README"]; });
   refused(t.check("share", "--dry-run"), /item lock-route: carried, but/);
 });
+
+test("history save refuses a release run with a forged carried mark and saves nothing", () => {
+  const t = releaseRun();
+  const store = storeFor(t.r.root, { VIBE_SANITY_DATA: t.env.VIBE_SANITY_DATA });
+  const before = store.list().map((s) => s.name);
+  t.edit((_run, items) => {
+    items.find((i) => i.id === "lock-menu")!.carried = items.find((i) => i.id === "lock-route")!.carried;
+  });
+  refused(cli(t.r.root, t.env, "history", "save", t.dir),/item lock-menu: carried, but/);
+  assert.deepEqual(store.list().map((s) => s.name), before);
+});
