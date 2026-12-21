@@ -8,7 +8,8 @@
  * Everything goes through `HistoryStore`, so a shared store can replace the
  * local one later.
  */
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { parsePageState } from "./checklist.ts";
@@ -114,40 +115,59 @@ export class LocalHistoryStore implements HistoryStore {
     const state = parsePageState(readJson(join(runDir, "page-state.json"))) ?? {};
     const name = runFolderName(run.branch, run.commit);
     const target = join(this.runsDir(), name);
-    rmSync(target, { recursive: true, force: true });
-    mkdirSync(target, { recursive: true });
-    writeFileSync(join(target, "run.json"), JSON.stringify(withPersonTicks(run, state), null, 2) + "\n");
-    writeFileSync(join(target, "page-state.json"), JSON.stringify(state, null, 2) + "\n");
-    if (existsSync(join(runDir, "evidence"))) cpSync(join(runDir, "evidence"), join(target, "evidence"), { recursive: true });
-    this.prune(name, run);
+    const temp = join(this.runsDir(), `.tmp-${name}-${randomBytes(4).toString("hex")}`);
+    try {
+      mkdirSync(temp, { recursive: true });
+      if (existsSync(join(runDir, "evidence"))) cpSync(join(runDir, "evidence"), join(temp, "evidence"), { recursive: true });
+      writeFileSync(join(temp, "page-state.json"), JSON.stringify(state, null, 2) + "\n");
+      // run.json goes last: a folder with a run.json is a complete snapshot.
+      writeFileSync(join(temp, "run.json"), JSON.stringify(withPersonTicks(run, state), null, 2) + "\n");
+      rmSync(target, { recursive: true, force: true });
+      renameSync(temp, target);
+    } catch (e) {
+      rmSync(temp, { recursive: true, force: true });
+      throw e;
+    }
+    this.prune(run.branch);
   }
 
-  /** Deletes evidence files of older snapshots of the branch for checks this run now passes or covers. */
-  private prune(newName: string, newRun: Run): void {
-    const settled = new Set<string>();
-    for (const s of newRun.sections) for (const it of s.items) if (it.status === "pass" || it.status === "covered") settled.add(it.id);
-    if (settled.size === 0) return;
-    for (const info of this.list()) {
-      if (info.name === newName || info.branch !== newRun.branch || info.created_at >= newRun.created_at) continue;
-      const dir = join(this.runsDir(), info.name);
-      const old = readSavedRun(dir);
-      if (!old) continue;
-      for (const s of old.sections) {
-        for (const it of s.items) {
-          if (!settled.has(it.id)) continue;
+  /**
+   * For each check id, keeps evidence files only in the newest snapshot of the
+   * branch where it passed or was covered with evidence; deletes them from the
+   * older snapshots. run.json files stay.
+   */
+  private prune(branch: string): void {
+    const snaps = this.list()
+      .filter((i) => i.branch === branch)
+      .map((i) => ({ dir: join(this.runsDir(), i.name), run: readSavedRun(join(this.runsDir(), i.name)) }))
+      .filter((s): s is { dir: string; run: Run } => s.run !== undefined);
+    const newest = new Map<string, number>();
+    snaps.forEach((s, idx) => {
+      for (const sec of s.run.sections) {
+        for (const it of sec.items) {
+          if ((it.status === "pass" || it.status === "covered") && it.evidence.length > 0) newest.set(it.id, idx);
+        }
+      }
+    });
+    snaps.forEach((s, idx) => {
+      for (const sec of s.run.sections) {
+        for (const it of sec.items) {
+          const keeper = newest.get(it.id);
+          if (keeper === undefined || idx >= keeper) continue;
           for (const e of it.evidence) {
             if (!e.path || !e.path.startsWith("evidence/") || e.path.split("/").includes("..")) continue;
-            rmSync(join(dir, e.path), { force: true });
+            rmSync(join(s.dir, e.path), { force: true });
           }
         }
       }
-    }
+    });
   }
 
   list(): SavedRunInfo[] {
     if (!existsSync(this.runsDir())) return [];
     const out: SavedRunInfo[] = [];
     for (const name of readdirSync(this.runsDir())) {
+      if (name.startsWith(".")) continue;
       const run = readSavedRun(join(this.runsDir(), name));
       if (!run) continue;
       out.push({ name, branch: run.branch, commit: run.commit, created_at: run.created_at, title: run.title, release: run.since !== undefined });

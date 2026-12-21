@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -152,4 +152,43 @@ test("list marks release runs, orders oldest first; read of a missing run is und
   const start = { since: "v1", head: C2, checks: [{ id: "a", source_run: "g-1111111", saved_id: "a", text: "t", carried: false }] };
   store.writeStart("f-2222222", start);
   assert.deepEqual(store.readStart("f-2222222"), start);
+});
+
+test("a failed save leaves the old snapshot intact and no temp folder", () => {
+  const store = new LocalHistoryStore(tmp());
+  const dir = runWithGif({});
+  store.save(dir);
+  const snap = join(store["dir"], "runs", runFolderName("f", C1));
+  const before = readFileSync(join(snap, "run.json"), "utf8");
+  mkdirSync(join(dir, "evidence/locked"));
+  writeFileSync(join(dir, "evidence/locked/x"), "x");
+  chmodSync(join(dir, "evidence/locked"), 0o000);
+  writeFileSync(join(dir, "evidence/extra.txt"), "new");
+  try {
+    assert.throws(() => store.save(dir));
+  } finally {
+    chmodSync(join(dir, "evidence/locked"), 0o755);
+  }
+  assert.equal(readFileSync(join(snap, "run.json"), "utf8"), before);
+  assert.ok(existsSync(join(snap, "evidence/a.gif")));
+  assert.ok(!existsSync(join(snap, "evidence/extra.txt")));
+  assert.deepEqual(readdirSync(join(store["dir"], "runs")), [runFolderName("f", C1)]);
+  assert.equal(store.list().length, 1);
+});
+
+test("list ignores temp folders", () => {
+  const store = new LocalHistoryStore(tmp());
+  store.save(runWithGif({}));
+  const runs = join(store["dir"], "runs");
+  mkdirSync(join(runs, ".tmp-x-1"));
+  writeFileSync(join(runs, ".tmp-x-1/run.json"), readFileSync(join(runs, runFolderName("f", C1), "run.json")));
+  assert.equal(store.list().length, 1);
+});
+
+test("saving an older run after a newer one still prunes the older evidence", () => {
+  const store = new LocalHistoryStore(tmp());
+  store.save(runWithGif({ commit: C2, created_at: "2026-12-21T00:00:00Z" }));
+  store.save(runWithGif({ commit: C1, created_at: "2026-12-20T00:00:00Z" }));
+  assert.ok(!existsSync(join(store["dir"], "runs", runFolderName("f", C1), "evidence/a.gif")));
+  assert.ok(existsSync(join(store["dir"], "runs", runFolderName("f", C2), "evidence/a.gif")));
 });
