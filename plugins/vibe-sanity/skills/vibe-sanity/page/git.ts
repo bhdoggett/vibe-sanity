@@ -78,6 +78,20 @@ export function pathsChanged(root: string, from: string, to: string, paths: stri
   return gitLines(root, "diff", "--name-only", from, to, "--", ...paths);
 }
 
+/**
+ * Whether any tracked file at `commit` matches `paths`. A pathspec that matches
+ * nothing (a typo, a moved file) makes every diff look unchanged.
+ * `null` means unknown (no paths, a missing commit, or a git error).
+ */
+export function pathsMatchFiles(root: string, commit: string, paths: string[]): boolean | null {
+  if (paths.length === 0 || !commitExists(root, commit)) return null;
+  const empty = spawnSync("git", ["hash-object", "-t", "tree", "--stdin"], { cwd: root, input: "", encoding: "utf8" });
+  if (empty.status !== 0) return null;
+  // Against the empty tree, a diff lists every tracked file under the paths.
+  const r = spawnSync("git", ["diff", "--quiet", empty.stdout.trim(), commit, "--", ...paths], { cwd: root });
+  return r.status === 1 ? true : r.status === 0 ? false : null;
+}
+
 /** First-parent commits in the range, newest first, with their subjects. */
 export function mergeMessages(root: string, from: string, to: string): { sha: string; subject: string }[] {
   const lines = gitLines(root, "log", "--first-parent", "--format=%H%x09%s", `${from}..${to}`) ?? [];

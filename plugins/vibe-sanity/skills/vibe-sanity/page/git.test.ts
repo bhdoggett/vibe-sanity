@@ -12,6 +12,7 @@ import {
   mergeMessages,
   originUrl,
   pathsChanged,
+  pathsMatchFiles,
   repoId,
   resolveRef,
 } from "./git.ts";
@@ -62,6 +63,17 @@ test("pathsChanged lists changed files, [] when unchanged, null on doubt", () =>
   assert.deepEqual(pathsChanged(root, a, b, ["src/**"]), ["src/b.ts"]);
   assert.equal(pathsChanged(root, a, b, []), null);
   assert.equal(pathsChanged(root, "0".repeat(40), b, ["src"]), null);
+});
+
+test("pathsMatchFiles: true when a pathspec matches a tracked file at the commit, null on doubt", () => {
+  const root = newRepo();
+  const a = commitFile(root, "src/a.ts", "a\n");
+  assert.equal(pathsMatchFiles(root, a, ["src/a.ts"]), true);
+  assert.equal(pathsMatchFiles(root, a, ["src/*.ts"]), true);
+  assert.equal(pathsMatchFiles(root, a, ["src/typo.ts"]), false);
+  assert.equal(pathsMatchFiles(root, a, ["lib", "src/nope"]), false);
+  assert.equal(pathsMatchFiles(root, a, []), null);
+  assert.equal(pathsMatchFiles(root, "0".repeat(40), ["src"]), null);
 });
 
 test("squash merge: tree compare sees no change, the feature tip is not in the range", () => {
