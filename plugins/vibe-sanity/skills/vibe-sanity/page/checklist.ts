@@ -50,6 +50,13 @@ export interface AgentResult {
 export interface Item {
   text: string;
   children: Item[];
+  /**
+   * How to do the check, shown as a numbered list under it: no checkboxes
+   * and no blocks in the progress bar, since the check's one status covers
+   * them. A run's steps come here; a markdown checklist's nested bullets are
+   * children, each its own checkbox.
+   */
+  steps?: string[];
   agent?: AgentResult;
 }
 
@@ -406,6 +413,7 @@ function renderItems(items: Item[], prefix: string, ctx: RenderContext): string 
     </div>
   </div>
   ${a ? renderAgent(a, ctx) : ""}
+  ${item.steps?.length ? `<ol class="how">${item.steps.map((s) => `<li>${inline(s)}</li>`).join("")}</ol>` : ""}
   <textarea class="note" placeholder="What you saw: ids, steps, anything odd" hidden></textarea>
   ${renderItems(item.children, id, ctx)}
 </li>`;

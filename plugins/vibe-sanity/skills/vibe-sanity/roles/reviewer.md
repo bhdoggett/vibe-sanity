@@ -64,7 +64,9 @@ Edit `sections` in `<run>/run.json`. Each section is
   - Good: "Submit the form with an empty email: an inline error shows and no
     request is sent."
   - Bad: "Form validation works."
-- `steps` (optional): the actions, when there are several.
+- `steps` (optional): the actions, when there are several. They show as a
+  numbered list under the check, not as checks of their own: the item's one
+  status covers them. A separate thing to verify is a separate item.
 - `surface`: `ui` for anything seen on screen (a ui item needs a recording
   to pass), `api`, `cli` or `other`.
 - `risk`: high, medium or low.

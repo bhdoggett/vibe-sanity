@@ -323,7 +323,8 @@ export function runToChecklist(run: Run, dir: string, head: string): Checklist {
           : undefined;
         return {
           text: label ? `**${label}:** ${it.text}` : it.text,
-          children: (it.steps ?? []).map((t) => ({ text: t, children: [] })),
+          children: [],
+          ...(it.steps?.length ? { steps: it.steps } : {}),
           ...(agent ? { agent } : {}),
         };
       }),

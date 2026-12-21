@@ -234,3 +234,13 @@ test("runFolderName", () => {
   assert.equal(runFolderName("feat/Lock Toggle", C1), "feat-lock-toggle-1111111");
   assert.equal(runFolderName("///", C1), "detached-1111111");
 });
+
+test("a run's steps are instructions under the check, not checkboxes or progress blocks", () => {
+  const run = makeRun([item("t", { steps: ["Open e2e_1", "Turn **Lock** off"], status: "pass", evidence: [ev("http")] })]);
+  const list = runToChecklist(run, "/run", C1);
+  assert.deepEqual(list.sections[0].items[0].children, []);
+  const html = renderHtml(list);
+  assert.match(html, /<ol class="how"><li>Open e2e_1<\/li><li>Turn <strong>Lock<\/strong> off<\/li><\/ol>/);
+  assert.equal((html.match(/<li data-id=/g) ?? []).length, 1, "one checkbox: the check itself");
+  assert.equal((html.match(/type="checkbox"/g) ?? []).length, 1);
+});
