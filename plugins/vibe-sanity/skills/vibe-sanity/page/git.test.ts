@@ -12,6 +12,7 @@ import {
   mergeMessages,
   originUrl,
   pathsChanged,
+  pathsDirty,
   pathsMatchFiles,
   repoId,
   resolveRef,
@@ -127,4 +128,19 @@ test("originUrl", () => {
   assert.equal(originUrl(root), null);
   sh(root, "remote", "add", "origin", "https://example.com/o/r.git");
   assert.equal(originUrl(root), "https://example.com/o/r.git");
+});
+
+test("pathsDirty: uncommitted changes under the paths only", () => {
+  const root = newRepo();
+  commitFile(root, "src/a.ts", "a\n");
+  commitFile(root, "src/b.ts", "b\n");
+  assert.equal(pathsDirty(root, ["src/a.ts"]), false);
+  writeFileSync(join(root, "src/b.ts"), "b2\n");
+  assert.equal(pathsDirty(root, ["src/a.ts"]), false);
+  assert.equal(pathsDirty(root, ["src/b.ts"]), true);
+  assert.equal(pathsDirty(root, ["src"]), true);
+  writeFileSync(join(root, "new.ts"), "n\n");
+  assert.equal(pathsDirty(root, ["new.ts"]), true, "untracked files count");
+  assert.equal(pathsDirty(root, []), null);
+  assert.equal(pathsDirty(mkdtempSync(join(tmpdir(), "vs-nogit-")), ["x"]), null);
 });

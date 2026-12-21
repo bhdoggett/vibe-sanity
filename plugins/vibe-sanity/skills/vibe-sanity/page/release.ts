@@ -6,8 +6,8 @@
 import { copyFileSync, existsSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { carryDecision, newestResult } from "./carry.ts";
-import { commitDate, commitsInRange, isAncestor, mergeMessages, originUrl } from "./git.ts";
-import type { HistoryStore, ReleaseStart, StartCheck } from "./history.ts";
+import { commitDate, commitsInRange, isAncestor, mergeMessages, originUrl, pathsDirty } from "./git.ts";
+import type { HistoryStore, ReleaseStart, SavedRunInfo, StartCheck } from "./history.ts";
 import { detectHost, hostFor, matchPrs } from "./prhost.ts";
 import { allRunItems, insideRun, sha256File } from "./run.ts";
 import type { Run, RunItem } from "./run.ts";
@@ -112,15 +112,32 @@ export async function findSources(
   const pos = (p: SourcePr) => order.get(p.sha) ?? firstParent.findIndex((c) => isAncestor(root, p.sha, c.sha));
   prs.sort((a, b) => pos(a) - pos(b));
 
+  // Each snapshot goes to exactly one PR (see ownerPr).
   const runs: Sources["runs"] = [];
   for (const pr of prs) {
     for (const info of saved) {
-      if (info.branch !== pr.branch) continue;
+      if (info.branch !== pr.branch || ownerPr(root, info, prs) !== pr) continue;
       const got = store.read(info.name);
       if (got) runs.push({ pr, name: info.name, run: got.run, dir: got.dir });
     }
   }
   return { prs, runs, unmatched, hostNote: note };
+}
+
+/**
+ * The PR a snapshot belongs to. A branch name merged as one PR owns all its
+ * snapshots. Merged as several (a reused name), the snapshot goes to the
+ * earliest of them (prs is in range order) whose merge commit has the
+ * snapshot's commit in its history, else whose merge commit is no older than
+ * the snapshot. A snapshot that fits none is dropped.
+ */
+function ownerPr(root: string, info: SavedRunInfo, prs: SourcePr[]): SourcePr | undefined {
+  const mine = prs.filter((p) => p.branch === info.branch);
+  if (mine.length <= 1) return mine[0];
+  return (
+    mine.find((p) => isAncestor(root, info.commit, p.sha)) ??
+    mine.find((p) => time(commitDate(root, p.sha)) >= time(info.created_at))
+  );
 }
 
 const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "branch";
@@ -184,7 +201,9 @@ export function buildRelease(base: Run, runDir: string, since: string, sources: 
       }
       used.add(id);
 
-      const carry = carryDecision(saved, root, head).carry && evidenceIntact(saved, snap.dir);
+      // Not with uncommitted changes under its paths: validate would refuse it.
+      const carry =
+        carryDecision(saved, root, head).carry && evidenceIntact(saved, snap.dir) && pathsDirty(root, saved.paths ?? []) === false;
       const item: RunItem = {
         id,
         text: saved.text,

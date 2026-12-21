@@ -397,3 +397,69 @@ test("init --since refuses a ref that is not a commit, or not an ancestor of HEA
   assert.match(side.err, /is not an ancestor of HEAD/);
   assert.ok(!existsSync(join(r.root, ".vibe-sanity", "runs")) || readdirSync(join(r.root, ".vibe-sanity", "runs")).length === 0);
 });
+
+test("buildRelease: a branch merged as two PRs gives each PR only its own snapshot", async () => {
+  const root = mkdtempSync(join(tmpdir(), "vs-rel-"));
+  git(root, "init", "-q", "-b", "main");
+  commitFile(root, "README", "readme\n");
+  git(root, "tag", "v1");
+  git(root, "checkout", "-q", "-b", "deps");
+  const D1 = commitFile(root, "deps1.txt", "1\n");
+  git(root, "checkout", "-q", "main");
+  git(root, "merge", "-q", "--no-ff", "deps", "-m", "Deps one");
+  const M10 = git(root, "rev-parse", "HEAD");
+  git(root, "checkout", "-q", "deps");
+  git(root, "merge", "-q", "main");
+  const D2 = commitFile(root, "deps2.txt", "2\n");
+  git(root, "checkout", "-q", "main");
+  git(root, "merge", "-q", "--no-ff", "deps", "-m", "Deps two");
+  const M11 = git(root, "rev-parse", "HEAD");
+  git(root, "remote", "add", "origin", "git@github.com:acme/app.git");
+  const gh = fakeGh([
+    { number: 11, title: "Deps two", headRefName: "deps", mergeCommit: { oid: M11 } },
+    { number: 10, title: "Deps one", headRefName: "deps", mergeCommit: { oid: M10 } },
+  ]);
+  const store = newStore();
+  const s1 = saveSnapshot(store, snapRun("deps", D1, [{ id: "one", text: "One", origin: "review", status: "pass", paths: ["deps1.txt"], evidence: [logEv("one.log", "1\n", D1)] }]), { "one.log": "1\n" });
+  const s2 = saveSnapshot(
+    store,
+    // Not "one" again: the store keeps a check's evidence files only in the
+    // branch's newest snapshot where it passed, which would empty s1's.
+    snapRun("deps", D2, [
+      { id: "two", text: "Two", origin: "review", status: "pass", paths: ["deps2.txt"], evidence: [logEv("two.log", "2\n", D2)] },
+    ], { created_at: new Date(Date.now() + 1000).toISOString() }),
+    { "two.log": "2\n" },
+  );
+
+  const s = await findSources(root, git(root, "rev-parse", "v1"), M11, store, { ...NO_HOST_ENV, VIBE_SANITY_GH: gh });
+  assert.deepEqual(s.runs.map((x) => [x.pr.number, x.name]), [[10, s1], [11, s2]]);
+  const { run } = buildRelease(newRun({ title: "R", branch: "main", commit: M11, dirty: false }), mkdtempSync(join(tmpdir(), "vs-out-")), "v1", s, root);
+  assert.deepEqual(
+    run.sections.map((sec) => [sec.heading, sec.items.map((i) => [i.id, i.carried?.pr, i.carried?.run])]),
+    [
+      ["PR #10: Deps one", [["one", 10, s1]]],
+      ["PR #11: Deps two", [["two", 11, s2]]],
+    ],
+  );
+});
+
+test("buildRelease does not carry a check with uncommitted changes under its paths", async () => {
+  const r = githubRepo();
+  const store = newStore();
+  saveSnapshot(
+    store,
+    snapRun("feat/lock", r.L, [
+      { id: "clean", text: "Clean", origin: "review", status: "pass", paths: ["src/lock.ts"], evidence: [logEv("c.log", "c\n", r.L)] },
+      { id: "dirty", text: "Dirty", origin: "review", status: "pass", paths: ["README"], evidence: [logEv("d.log", "d\n", r.L)] },
+    ]),
+    { "c.log": "c\n", "d.log": "d\n" },
+  );
+  writeFileSync(join(r.root, "README"), "edited\n");
+  const s = await findSources(r.root, git(r.root, "rev-parse", "v1"), r.head, store, { ...NO_HOST_ENV, VIBE_SANITY_GH: r.gh });
+  const { run, start } = buildRelease(newRun({ title: "R", branch: "main", commit: r.head, dirty: true }), mkdtempSync(join(tmpdir(), "vs-out-")), "v1", s, r.root);
+  const byId = (id: string) => allRunItems(run).find((i) => i.id === id)!;
+  assert.ok(byId("clean").carried);
+  assert.equal(byId("dirty").carried, undefined);
+  assert.equal(byId("dirty").status, undefined);
+  assert.deepEqual(start.checks.map((c) => [c.id, c.carried]), [["clean", true], ["dirty", false]]);
+});

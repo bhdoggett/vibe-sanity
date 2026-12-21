@@ -92,6 +92,16 @@ export function pathsMatchFiles(root: string, commit: string, paths: string[]): 
   return r.status === 1 ? true : r.status === 0 ? false : null;
 }
 
+/**
+ * Whether the working tree has uncommitted changes (untracked files included)
+ * under `paths`. `null` means unknown (no paths or a git error): treat as dirty.
+ */
+export function pathsDirty(root: string, paths: string[]): boolean | null {
+  if (paths.length === 0) return null;
+  const out = git(root, "status", "--porcelain", "--untracked-files=normal", "--", ...paths);
+  return out === null ? null : out.length > 0;
+}
+
 /** First-parent commits in the range, newest first, with their subjects. */
 export function mergeMessages(root: string, from: string, to: string): { sha: string; subject: string }[] {
   const lines = gitLines(root, "log", "--first-parent", "--format=%H%x09%s", `${from}..${to}`) ?? [];
