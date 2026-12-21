@@ -6,8 +6,8 @@
  * Every rule leans toward running again: any doubt, missing data or git error
  * means the check is not carried.
  */
-import { commitExists, pathsChanged, pathsMatchFiles } from "./git.ts";
-import type { HistoryStore, StartCheck } from "./history.ts";
+import { commitExists, pathsChanged, pathsMatchFiles, resolveRef } from "./git.ts";
+import type { HistoryStore, ReleaseStart, StartCheck } from "./history.ts";
 import { allRunItems } from "./run.ts";
 import type { Evidence, Run, RunItem } from "./run.ts";
 
@@ -59,9 +59,9 @@ export function carryDecision(item: RunItem, root: string, head: string): CarryD
   return { carry: true };
 }
 
-/** Evidence as a sorted multiset of (kind, commit, sha256 or summary). */
+/** Evidence as a sorted multiset of (kind, origin, commit, sha256 or summary). */
 function evidenceKey(evidence: Evidence[]): string {
-  return JSON.stringify(evidence.map((e) => JSON.stringify([e.kind, e.commit, e.sha256 ?? e.summary])).sort());
+  return JSON.stringify(evidence.map((e) => JSON.stringify([e.kind, e.origin, e.commit, e.sha256 ?? e.summary])).sort());
 }
 
 const sameList = (a: string[] | undefined, b: string[] | undefined) => JSON.stringify(a ?? []) === JSON.stringify(b ?? []);
@@ -82,8 +82,19 @@ export function checkCarried(run: Run, runName: string, root: string, store: His
     if (!present.has(c.id)) problems.push(`check ${c.id} from ${c.source_run} is missing: keep it or retire it with a reason`);
   }
 
+  // run.commit is editable; the start's head is not. Diffs run against it and,
+  // when fix rounds moved on since init, against the repo's HEAD too.
+  if (run.commit !== start.head) {
+    for (const it of carried) {
+      problems.push(`item ${it.id}: the run's commit differs from the one the release run started on; run it again`);
+    }
+    return problems;
+  }
+  const current = resolveRef(root, "HEAD");
+  const heads = current === null || current === start.head ? [start.head] : [start.head, current];
+
   for (const it of carried) {
-    const problem = carriedProblem(it, run, root, store, start.checks);
+    const problem = current === null ? "this repo's HEAD could not be read" : carriedProblem(it, root, store, start, heads);
     if (problem) problems.push(`item ${it.id}: carried, but ${problem}; run it again`);
   }
   return problems;
@@ -92,18 +103,23 @@ export function checkCarried(run: Run, runName: string, root: string, store: His
 /** Why one carried item may not stay carried, or undefined when it may. */
 function carriedProblem(
   it: RunItem,
-  run: Run,
   root: string,
   store: HistoryStore,
-  checks: StartCheck[],
+  start: ReleaseStart,
+  heads: string[],
 ): string | undefined {
-  const sc = checks.find((c) => c.id === it.id);
+  const sc: StartCheck | undefined = start.checks.find((c) => c.id === it.id);
   if (!sc) return "it is not in this release run's starting checks";
   if (!sc.carried) return "it was not carried when this release run started";
   const source = store.read(sc.source_run);
   if (!source) return `its source run ${sc.source_run} is not in the history store`;
   const saved = allRunItems(source.run).find((s) => s.id === sc.saved_id);
   if (!saved) return `check ${sc.saved_id} is not in its source run ${sc.source_run}`;
+
+  const c = it.carried!;
+  if (c.run !== sc.source_run) return `its carried run ${c.run} is not its source run ${sc.source_run}`;
+  if (c.branch !== source.run.branch) return `its carried branch ${c.branch} is not the source run's branch ${source.run.branch}`;
+  if (!saved.evidence.some((e) => e.commit === c.commit)) return `its carried commit ${short(c.commit)} is not one of the saved evidence commits`;
 
   if (it.status !== undefined && it.status !== saved.status) {
     return `its status ${it.status} is not the saved result (${saved.status ?? "unset, ticked by a person"})`;
@@ -116,7 +132,15 @@ function carriedProblem(
   const dropped = (sc.paths ?? []).filter((p) => !paths.includes(p));
   if (dropped.length > 0) return `its paths dropped saved paths: ${dropped.join(", ")}`;
 
-  // Rules 1-5 on the saved result and evidence (dirty flags included), with the run's paths.
-  const d = carryDecision({ ...saved, paths }, root, run.commit);
-  return d.carry ? undefined : d.reason;
+  // Rules 1-5 on the saved result and evidence (dirty flags included). Both the
+  // saved paths and the run's paths must be clean: an exclude pathspec could
+  // otherwise narrow the run's paths while keeping every saved string.
+  const pathSets = sameList(sc.paths, paths) ? [paths] : [sc.paths ?? [], paths];
+  for (const head of heads) {
+    for (const ps of pathSets) {
+      const d = carryDecision({ ...saved, paths: ps }, root, head);
+      if (!d.carry) return d.reason;
+    }
+  }
+  return undefined;
 }

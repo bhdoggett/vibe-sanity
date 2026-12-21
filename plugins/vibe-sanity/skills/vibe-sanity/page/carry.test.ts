@@ -296,3 +296,47 @@ test("checkCarried: the saved id may differ from the release id", () => {
   const store = storeWith([{ ...saved, id: "old-a" }], [startCheck("a", { saved_id: "old-a", steps: ["open it"] })], head);
   assert.deepEqual(checkCarried(release([rel()]), RELEASE, root, store), []);
 });
+
+// ---- review fixes ----
+
+test("checkCarried: a run.commit that is not the start's head invalidates every carried item", () => {
+  const { root, A, head, saved, rel, release } = fixture();
+  const store = storeWith([saved, { ...saved, id: "b", paths: ["src/b.ts"] }], [startCheck("a", { steps: ["open it"] }), startCheck("b", { paths: ["src/b.ts"], steps: ["open it"] })], head);
+  const b = rel({ id: "b", paths: ["src/b.ts"] });
+  assert.deepEqual(checkCarried(release([rel(), b], { commit: A }), RELEASE, root, store), [
+    "item a: the run's commit differs from the one the release run started on; run it again",
+    "item b: the run's commit differs from the one the release run started on; run it again",
+  ]);
+});
+
+test("checkCarried: a change after the release run started is caught at the repo's HEAD", () => {
+  const { root, head, saved, rel, release } = fixture();
+  const store = storeWith([saved], [startCheck("a", { steps: ["open it"] })], head);
+  assert.deepEqual(checkCarried(release([rel()]), RELEASE, root, store), []);
+  commitFile(root, "src/a.ts", "fixed in a later round\n");
+  oneProblem(checkCarried(release([rel()]), RELEASE, root, store), "changed: src/a.ts");
+});
+
+test("checkCarried: an exclude pathspec cannot narrow the saved paths", () => {
+  const { root, A, head, release } = fixture();
+  const saved = item("a", { status: "pass", evidence: [ev(A)], paths: ["src"] });
+  const store = storeWith([saved], [startCheck("a", { paths: ["src"] })], head);
+  const carried = { run: SOURCE, branch: "f", commit: A };
+  const run = release([{ ...structuredClone(saved), paths: ["src", ":!src/b.ts"], carried }]);
+  oneProblem(checkCarried(run, RELEASE, root, store), "changed: src/b.ts");
+});
+
+test("checkCarried: the carried block must match the store", () => {
+  const { root, A, head, saved, rel, release } = fixture();
+  const store = storeWith([saved], [startCheck("a", { steps: ["open it"] })], head);
+  const check = (carried: RunItem["carried"]) => checkCarried(release([rel({ carried })]), RELEASE, root, store);
+  oneProblem(check({ run: "other-1234567", branch: "f", commit: A }), "other-1234567");
+  oneProblem(check({ run: SOURCE, branch: "main", commit: A }), "branch");
+  oneProblem(check({ run: SOURCE, branch: "f", commit: head }), "commit");
+});
+
+test("checkCarried: evidence origin is part of the match", () => {
+  const { root, A, head, saved, rel, release } = fixture();
+  const store = storeWith([saved], [startCheck("a", { steps: ["open it"] })], head);
+  oneProblem(checkCarried(release([rel({ evidence: [ev(A, { origin: "person" })] })]), RELEASE, root, store), "evidence");
+});
