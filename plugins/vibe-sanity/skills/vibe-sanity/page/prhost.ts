@@ -1,0 +1,142 @@
+// Asks the repo's PR host which PRs were merged since a date.
+// The Bitbucket token is only ever sent in an Authorization header from fetch.
+import { spawnSync } from "node:child_process";
+
+export interface MergedPr {
+  number: number;
+  title: string;
+  branch: string;
+  mergeCommit: string; // may be short (Bitbucket)
+}
+export interface PrHost {
+  name: "GitHub" | "Bitbucket";
+  mergedPrs(sinceIso: string): Promise<MergedPr[]>;
+}
+export type HostRef = { kind: "github" } | { kind: "bitbucket"; workspace: string; repo: string };
+export interface BitbucketCreds {
+  email: string;
+  token: string;
+}
+
+export function detectHost(originUrl: string | null): HostRef | null {
+  if (!originUrl) return null;
+  const url = originUrl.trim();
+  const bb = url.match(/^(?:[a-z+]+:\/\/(?:[^@/]+@)?bitbucket\.org\/|[^@/\s]+@bitbucket\.org:)([^/\s]+)\/([^/\s]+?)(?:\.git)?\/?$/i);
+  if (bb) return { kind: "bitbucket", workspace: bb[1], repo: bb[2] };
+  if (/^(?:[a-z+]+:\/\/(?:[^@/]+@)?github\.com[/:]|[^@/\s]+@github\.com:)/i.test(url)) return { kind: "github" };
+  return null;
+}
+
+function keychainToken(env: NodeJS.ProcessEnv): string | null {
+  if (process.platform !== "darwin" || env.VIBE_SANITY_NO_KEYCHAIN) return null;
+  const r = spawnSync("security", ["find-generic-password", "-s", "bitbucket-api-token", "-w"], { encoding: "utf8" });
+  if (r.error || r.status !== 0) return null;
+  return r.stdout.trim() || null;
+}
+
+export function bitbucketCreds(
+  env: NodeJS.ProcessEnv,
+  keychain: () => string | null = () => keychainToken(env),
+): BitbucketCreds | { missing: string[] } {
+  const email = env.VIBE_SANITY_BITBUCKET_EMAIL || env.BITBUCKET_EMAIL || env.BB_EMAIL;
+  const token = env.VIBE_SANITY_BITBUCKET_TOKEN || env.BITBUCKET_API_TOKEN || keychain();
+  const missing: string[] = [];
+  if (!email) missing.push("VIBE_SANITY_BITBUCKET_EMAIL, BITBUCKET_EMAIL or BB_EMAIL");
+  if (!token) missing.push("VIBE_SANITY_BITBUCKET_TOKEN, BITBUCKET_API_TOKEN or the keychain item bitbucket-api-token");
+  return email && token ? { email, token } : { missing };
+}
+
+interface BbPage {
+  values?: {
+    id: number;
+    title: string;
+    source?: { branch?: { name?: string } };
+    merge_commit?: { hash?: string } | null;
+  }[];
+  next?: string;
+}
+
+function bitbucketHost(ref: { workspace: string; repo: string }, creds: BitbucketCreds, env: NodeJS.ProcessEnv): PrHost {
+  const api = (env.VIBE_SANITY_BITBUCKET_API || "https://api.bitbucket.org/2.0").replace(/\/+$/, "");
+  const auth = `Basic ${Buffer.from(`${creds.email}:${creds.token}`).toString("base64")}`;
+  return {
+    name: "Bitbucket",
+    async mergedPrs(sinceIso) {
+      const q = encodeURIComponent(`updated_on>="${sinceIso}"`);
+      let next: string | undefined =
+        `${api}/repositories/${encodeURIComponent(ref.workspace)}/${encodeURIComponent(ref.repo)}/pullrequests?state=MERGED&pagelen=50&q=${q}`;
+      const out: MergedPr[] = [];
+      for (let pages = 0; next && pages < 200; pages++) {
+        let res: Response;
+        try {
+          res = await fetch(next, { headers: { Authorization: auth, Accept: "application/json" } });
+        } catch (e) {
+          const code = (e as { cause?: { code?: unknown } }).cause?.code ?? (e as { code?: unknown }).code;
+          throw new Error(`Bitbucket: ${typeof code === "string" ? code : "request failed"}`);
+        }
+        if (!res.ok) throw new Error(`Bitbucket: ${res.status}`);
+        let body: BbPage;
+        try {
+          body = (await res.json()) as BbPage;
+        } catch {
+          throw new Error("Bitbucket: bad response");
+        }
+        for (const v of body.values ?? []) {
+          const hash = v.merge_commit?.hash;
+          if (!hash) continue;
+          out.push({ number: v.id, title: v.title, branch: v.source?.branch?.name ?? "", mergeCommit: hash });
+        }
+        next = body.next;
+      }
+      return out;
+    },
+  };
+}
+
+function githubHost(env: NodeJS.ProcessEnv): PrHost {
+  return {
+    name: "GitHub",
+    async mergedPrs(sinceIso) {
+      const args = [
+        "pr", "list", "--state", "merged",
+        "--search", `merged:>=${sinceIso.slice(0, 10)}`,
+        "--json", "number,title,headRefName,mergeCommit",
+        "--limit", "1000",
+      ];
+      const r = spawnSync(env.VIBE_SANITY_GH ?? "gh", args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+      if (r.error) throw new Error("GitHub: gh not available");
+      if (r.status !== 0) throw new Error("GitHub: gh failed");
+      let rows: { number: number; title: string; headRefName: string; mergeCommit?: { oid?: string } | null }[];
+      try {
+        rows = JSON.parse(r.stdout || "[]");
+      } catch {
+        throw new Error("GitHub: bad response");
+      }
+      return rows
+        .filter((p) => p.mergeCommit?.oid)
+        .map((p) => ({ number: p.number, title: p.title, branch: p.headRefName, mergeCommit: p.mergeCommit!.oid! }));
+    },
+  };
+}
+
+export function hostFor(ref: HostRef, env: NodeJS.ProcessEnv): PrHost | { unavailable: string } {
+  if (ref.kind === "github") return githubHost(env);
+  const creds = bitbucketCreds(env);
+  if ("missing" in creds) return { unavailable: `Bitbucket: no credentials (looked for ${creds.missing.join("; ")})` };
+  return bitbucketHost(ref, creds, env);
+}
+
+export function matchPrs(
+  prs: MergedPr[],
+  rangeShas: string[],
+): { matched: (MergedPr & { sha: string })[]; unmatched: MergedPr[] } {
+  const matched: (MergedPr & { sha: string })[] = [];
+  const unmatched: MergedPr[] = [];
+  for (const pr of prs) {
+    const h = pr.mergeCommit.toLowerCase();
+    const hits = h ? rangeShas.filter((s) => s.toLowerCase().startsWith(h)) : [];
+    if (hits.length === 1) matched.push({ ...pr, sha: hits[0] });
+    else unmatched.push(pr);
+  }
+  return { matched, unmatched };
+}
