@@ -4,7 +4,7 @@
 // test as a GIF and an MP4, and writes a results file the vibe-sanity page
 // reads.
 //
-//   node run.mjs <spec.json> [--out <dir>] [--only <name>[,<name>]] [--port 9223] [--url <web app>] [--headed]
+//   node run.mjs <spec.json> [--out <dir>] [--only <name>[,<name>]] [--port 9223] [--url <web app>] [--headed] [--no-lock]
 //     [--display <screen name>|other] [--window-position <x,y>]
 //
 // A spec with "url" (or --url) drives a browser; without one, a Tauri app.
@@ -184,6 +184,13 @@ function windowPosition() {
   return `${target.x},${main.h - (target.y + target.h)}`;
 }
 
+/**
+ * Whether the app's window is on a person's screen: a Tauri app always, a
+ * browser only when headed. Then the runner locks out their input while it
+ * drives the window (see LOCK), with a corner to take over.
+ */
+let onScreen = true;
+
 /** A web app in a browser Playwright starts. Tabs it opens are windows "page-2" and on. */
 async function webDriver(url) {
   ensureDeps();
@@ -192,8 +199,10 @@ async function webDriver(url) {
   // A window placed on a screen has to be shown, so a position means headed.
   const position = windowPosition();
   const viewport = spec.viewport ?? { width: 1280, height: 800 };
+  const headless = !(position || args.includes("--headed") || spec.headed);
+  onScreen = !headless;
   const browser = await launch(browserType, {
-    headless: !(position || args.includes("--headed") || spec.headed),
+    headless,
     // Only Chromium takes these switches.
     args: position && browserType === pw.chromium ? [`--window-position=${position}`, `--window-size=${viewport.width},${viewport.height + 100}`] : [],
   });
@@ -243,15 +252,60 @@ const js = (script) => app.eval(script, windowId ?? "main");
 // first frame of its grow-in. Runs are not watched live, so animations and
 // transitions are cut to nothing unless the spec asks to keep them.
 const STILL = spec.animations ? "" : `if (!document.getElementById('__agent_still')) { const st = document.createElement('style'); st.id = '__agent_still'; st.textContent = '*, *::before, *::after { animation-duration: 0s !important; animation-delay: 0s !important; transition-duration: 0s !important; transition-delay: 0s !important; }'; document.head.appendChild(st); }`;
+// The lock: while a test runs, the person's own input to the window is
+// dropped, so a stray click or key can't spoil the test. The runner's clicks
+// and keys are page script (isTrusted false); a person's are trusted, so only
+// those are stopped. The window's own controls (close, minimise, move) belong
+// to the OS and still work. A press on the "Take over" corner ends the run.
+// --no-lock or "lock": false turns it off.
+const LOCK = onScreen && spec.lock !== false && !args.includes("--no-lock");
+const LOCK_GUARD = LOCK ? `if (!window.__agentGuard) {
+  window.__agentGuard = true;
+  window.__agentLock = true;
+  const hit = (e) => { const b = document.getElementById('__agent_take'); if (!b || e.clientX === undefined) return false; const r = b.getBoundingClientRect(); return e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom; };
+  const stop = (e) => {
+    if (!e.isTrusted || !window.__agentLock) return;
+    if (e.type === 'pointerdown' && hit(e)) {
+      window.__agentLock = false; window.__agentTakeover = true;
+      try { localStorage.setItem('__agentTakeover', '1'); } catch {}
+      const t = document.getElementById('__agent_take'); if (t) t.textContent = 'Taken over: the agent stops after this step';
+    }
+    e.preventDefault(); e.stopImmediatePropagation();
+  };
+  for (const t of ['pointerdown','pointerup','pointermove','mousedown','mouseup','mousemove','click','dblclick','auxclick','contextmenu','wheel','touchstart','touchmove','touchend','keydown','keyup','keypress','beforeinput','paste','cut','copy','drop','dragstart','dragover'])
+    addEventListener(t, stop, { capture: true, passive: false });
+}` : "";
+
 const OVERLAY = `(() => {
   ${STILL}
+  ${LOCK_GUARD}
   // Both checked, so a page set up by an older runner gets the marks too.
   if (document.getElementById('__agent_caption') && window.__agentFx && document.getElementById('__agent_fx')) return true;
-  document.querySelectorAll('#__agent_caption, #__agent_fx, #__agent_dot').forEach((el) => el.remove());
-  const cap = document.createElement('div');
-  cap.id = '__agent_caption';
-  cap.style.cssText = 'position:fixed;left:12px;bottom:12px;z-index:2147483647;max-width:70vw;padding:6px 10px;border-radius:6px;background:rgba(17,24,39,.88);color:#fff;font:600 13px/1.35 -apple-system,sans-serif;pointer-events:none;box-shadow:0 2px 8px rgba(0,0,0,.35)';
-  document.body.appendChild(cap);
+  document.querySelectorAll('#__agent_caption, #__agent_fx, #__agent_dot, #__agent_hud').forEach((el) => el.remove());
+  // The heads-up bar: which test, which step, what it is doing. It sits at
+  // the top, and moves to the bottom when the target is up there.
+  const hud = document.createElement('div');
+  hud.id = '__agent_hud';
+  hud.style.cssText = 'position:fixed;left:50%;top:10px;transform:translateX(-50%);z-index:2147483647;width:min(760px,calc(100vw - 24px));display:none;border-radius:10px;overflow:hidden;background:rgba(17,24,39,.94);color:#fff;font:13px/1.35 -apple-system,BlinkMacSystemFont,sans-serif;pointer-events:none;box-shadow:0 6px 24px rgba(0,0,0,.35)';
+  hud.innerHTML =
+    '<div style="display:flex;align-items:center;gap:8px;padding:8px 12px 4px">' +
+      '<span id="__agent_rec" style="width:9px;height:9px;border-radius:50%;background:#ef2d2d;box-shadow:0 0 0 3px rgba(239,45,45,.3);flex:none"></span>' +
+      '<b id="__agent_hud_test" style="font-size:12px;letter-spacing:.02em;color:#fca5a5;text-transform:uppercase;flex:none"></b>' +
+      '<span id="__agent_hud_title" style="font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1"></span>' +
+    '</div>' +
+    '<div id="__agent_caption" style="padding:0 12px 8px 29px;font-weight:600;color:#e5e7eb"></div>' +
+    '<div style="height:3px;background:rgba(255,255,255,.12)"><div id="__agent_hud_bar" style="height:3px;width:0;background:#ef2d2d"></div></div>';
+  document.body.appendChild(hud);
+  ${LOCK ? `{
+    // The corner that hands the window back to the person. It takes no
+    // pointer events itself (the runner's hit tests must not see it); the
+    // guard above checks a trusted press against its box.
+    const take = document.createElement('div');
+    take.id = '__agent_take';
+    take.style.cssText = 'position:fixed;right:10px;bottom:10px;z-index:2147483647;padding:7px 12px;border-radius:8px;background:#fff;color:#111827;border:2px solid #ef2d2d;font:700 12px/1.2 -apple-system,sans-serif;pointer-events:none;box-shadow:0 4px 14px rgba(0,0,0,.3)';
+    take.textContent = 'Agent is testing — click here to take over';
+    document.body.appendChild(take);
+  }` : ""}
   // The pointer marks. Nothing here animates by itself: WebKit pauses
   // animations in a window that is not on screen, so the runner moves them a
   // step at a time and the recording sees each step.
@@ -260,6 +314,10 @@ const OVERLAY = `(() => {
   layer.id = '__agent_fx';
   layer.style.cssText = 'position:fixed;inset:0;z-index:2147483646;pointer-events:none';
   layer.innerHTML =
+    // A spotlight: everything but the target dims, so the eye goes there.
+    '<div id="__agent_spot" style="position:fixed;display:none;border-radius:8px;box-shadow:0 0 0 200vmax rgba(15,23,42,.38)"></div>' +
+    // The end of a test: a pass or fail card in the middle.
+    '<div id="__agent_card" style="position:fixed;left:50%;top:45%;transform:translate(-50%,-50%);display:none;padding:16px 22px;border-radius:14px;color:#fff;font:700 20px/1.3 -apple-system,sans-serif;max-width:min(640px,90vw);text-align:center;box-shadow:0 10px 40px rgba(0,0,0,.4)"></div>' +
     // The outline round what is about to be acted on, with what is done to it.
     '<div id="__agent_box" style="position:fixed;display:none;border:3px solid ' + RED + ';border-radius:6px;box-shadow:0 0 0 3px rgba(255,255,255,.85),0 0 18px rgba(239,45,45,.55);background:rgba(239,45,45,.08)"></div>' +
     // A drag's path, from where it started to where the pointer is.
@@ -276,6 +334,13 @@ const OVERLAY = `(() => {
   window.__agentFx = {
     cursor(x, y) { place($('__agent_cursor'), x, y); window.__agentAt = [x, y]; return true; },
     box(r, label) {
+      const sp = $('__agent_spot');
+      sp.style.left = (r.l - 10) + 'px'; sp.style.top = (r.t - 10) + 'px'; sp.style.width = (r.w + 20) + 'px'; sp.style.height = (r.h + 20) + 'px'; sp.style.display = 'block';
+      // Keep the bar off the target.
+      const h = $('__agent_hud'); const top = r.t < 110;
+      h.style.top = top ? 'auto' : '10px'; h.style.bottom = top ? '10px' : 'auto';
+      // The take-over corner goes on the other side from the bar.
+      const tk = $('__agent_take'); if (tk) { tk.style.top = top ? '10px' : 'auto'; tk.style.bottom = top ? 'auto' : '10px'; }
       const b = $('__agent_box');
       b.style.left = (r.l - 6) + 'px'; b.style.top = (r.t - 6) + 'px'; b.style.width = (r.w + 12) + 'px'; b.style.height = (r.h + 12) + 'px'; b.style.display = 'block';
       if (label) this.tag(r.l - 6, r.t - 30 < 4 ? r.t + r.h + 10 : r.t - 30, label);
@@ -284,12 +349,42 @@ const OVERLAY = `(() => {
     ring(x, y, label) { place($('__agent_ring'), x, y); if (label) this.tag(x + 26, y + 18, label); return true; },
     tag(x, y, label) { const t = $('__agent_tag'); t.textContent = label; place(t, Math.min(x, innerWidth - 12 - label.length * 7.5), Math.max(4, Math.min(y, innerHeight - 64))); return true; },
     trail(points) { const s = $('__agent_trail'); s.querySelector('polyline').setAttribute('points', points.map((p) => p.join(',')).join(' ')); s.style.display = points.length > 1 ? 'block' : 'none'; return true; },
-    clear() { for (const id of ['__agent_box', '__agent_ring', '__agent_tag', '__agent_trail']) $(id).style.display = 'none'; return true; },
+    clear() { for (const id of ['__agent_box', '__agent_ring', '__agent_tag', '__agent_trail', '__agent_spot', '__agent_card']) $(id).style.display = 'none'; return true; },
+    hud(h) {
+      const el = $('__agent_hud');
+      if (!h) { el.style.display = 'none'; return true; }
+      $('__agent_hud_test').textContent = h.test || '';
+      $('__agent_hud_title').textContent = h.title || '';
+      $('__agent_caption').textContent = h.step || '';
+      $('__agent_hud_bar').style.width = (h.progress || 0) * 100 + '%';
+      el.style.display = 'block';
+      return true;
+    },
+    card(ok, text) {
+      const c = $('__agent_card');
+      c.textContent = (ok ? '✓ ' : '✗ ') + text;
+      c.style.background = ok ? 'rgba(22,163,74,.95)' : 'rgba(220,38,38,.95)';
+      c.style.display = 'block';
+      $('__agent_spot').style.display = 'none';
+      return true;
+    },
+    unlock() { window.__agentLock = false; for (const id of ['__agent_take', '__agent_hud']) { const e = $(id); if (e) e.remove(); } return true; },
   };
   return true;
 })()`;
-const caption = (text) =>
-  js(`(() => { ${OVERLAY}; const c = document.getElementById('__agent_caption'); c.textContent = ${JSON.stringify(text)}; c.style.display = ${JSON.stringify(text ? "block" : "none")}; return true; })()`);
+// Where the run is, for the heads-up bar: set by the test loop and runList.
+const where = { test: 0, tests: 0, title: "", step: 0, steps: 0 };
+const caption = (text) => {
+  const h = where.tests && (text || where.title)
+    ? {
+      test: `Test ${where.test} of ${where.tests}${where.steps ? ` · step ${Math.min(where.step, where.steps)}/${where.steps}` : ""}`,
+      title: where.title,
+      step: text,
+      progress: where.steps ? (where.test - 1 + Math.min(where.step, where.steps) / where.steps) / where.tests : (where.test - 1) / where.tests,
+    }
+    : text ? { test: "", title: "", step: text, progress: 0 } : null;
+  return js(`(() => { ${OVERLAY}; return window.__agentFx.hud(${JSON.stringify(h)}); })()`);
+};
 // Calls into the marks layer, setting it up first if a reload lost it.
 const fx = (call) => js(`(() => { ${OVERLAY}; return window.__agentFx.${call}; })()`);
 // The cursor glides from where it was to the point, so a viewer's eye
@@ -703,8 +798,15 @@ log(app.started);
 await caption("");
 
 const results = [];
+class TakenOver extends Error {}
+const takenOver = () =>
+  LOCK ? js("window.__agentTakeover === true || (() => { try { return localStorage.getItem('__agentTakeover') === '1'; } catch { return false; } })()").catch(() => false) : false;
+
 async function runList(steps, record, logLines) {
+  if (record) Object.assign(where, { step: 0, steps: steps.length });
   for (const [i, s] of steps.entries()) {
+    if (await takenOver()) throw new TakenOver("the person took over the window");
+    if (record) where.step = i + 1;
     const t = Date.now();
     try {
       const what = await runStep(s, record);
@@ -733,8 +835,17 @@ if (spec.setup?.length) {
   }
 }
 
+// A fresh run starts unlocked from any earlier take over.
+await js("(() => { try { localStorage.removeItem('__agentTakeover'); } catch {} return true; })()").catch(() => {});
+const chosen = spec.tests.filter((t) => !only || only.includes(t.name));
+let stopped = false;
 for (const test of spec.tests) {
   if (only && !only.includes(test.name)) continue;
+  if (stopped) {
+    if (test.match) results.push({ match: test.match, status: "skip", note: "Not run: the person took over the window during an earlier test." });
+    continue;
+  }
+  Object.assign(where, { test: chosen.indexOf(test) + 1, tests: chosen.length, title: test.title ?? test.name, step: 0, steps: 0 });
   // A test with no match is a helper, run for its recording, not a checklist item.
   log(`\n▶ ${test.name}`);
   const lines = [];
@@ -759,11 +870,15 @@ for (const test of spec.tests) {
   let error;
   try {
     await runList(test.steps, true, lines);
-    await caption(`✓ ${test.title ?? test.name}`);
+    await caption("passed");
+    await fx(`card(true, ${JSON.stringify(test.title ?? test.name)})`).catch(() => {});
   } catch (e) {
     error = e;
-    await caption(`✗ ${e.message}`.slice(0, 200));
+    await caption(`failed: ${e.message}`.slice(0, 200));
+    await fx(`card(false, ${JSON.stringify(`${test.title ?? test.name}: ${e.message}`.slice(0, 160))})`).catch(() => {});
   }
+  // Long enough for the card to be read in the recording.
+  await sleep(spec.resultHold ?? 900);
   const frames = await rec.stop();
   const prevWindow = windowId;
   windowId = spec.window;
@@ -773,17 +888,19 @@ for (const test of spec.tests) {
   await caption("");
   const media = encode(frames, join(outDir, test.name));
   if (media.error) lines.push(`(encoding: ${media.error.trim()})`);
-  const status = error ? "fail" : "pass";
+  const took = error instanceof TakenOver;
+  if (took) stopped = true;
+  const status = took ? "skip" : error ? "fail" : "pass";
   log(`  ${status}${error ? `: ${error.message}` : ""} — ${frames.length} frames${media.gif ? `, ${media.gif}` : ""}`);
   results.push({
     match: test.match,
     status,
     // "explain" is what the spec's author knows about this test either way,
     // such as a finding read from the code that the run alone cannot show.
-    note: [error ? `Failed: ${error.message}` : test.note ?? (webUrl ? "Ran in the browser through Playwright; see the recording." : "Ran in the app through the MCP bridge; see the recording."), test.explain].filter(Boolean).join(" "),
+    note: took ? "Not finished: the person took over the window during this test." : [error ? `Failed: ${error.message}` : test.note ?? (webUrl ? "Ran in the browser through Playwright; see the recording." : "Ran in the app through the MCP bridge; see the recording."), test.explain].filter(Boolean).join(" "),
     evidence: lines.join("\n"),
-    ...(media.gif ? { gif: media.gif } : {}),
-    ...(media.mp4 ? { video: media.mp4 } : {}),
+    ...(media.gif && !took ? { gif: media.gif } : {}),
+    ...(media.mp4 && !took ? { video: media.mp4 } : {}),
   });
   try {
     if (test.after?.length) await runList(test.after, false, []);
@@ -792,6 +909,11 @@ for (const test of spec.tests) {
   }
 }
 
+// Hand every window back, and clear the bar.
+for (const label of await windowLabels().catch(() => ["main"])) {
+  await app.eval("(() => { window.__agentFx && window.__agentFx.clear(); window.__agentFx && window.__agentFx.unlock(); return true; })()", label).catch(() => {});
+}
+if (stopped) log("\nStopped: the person took over the window.");
 if (!spec.keepFrames) rmSync(join(outDir, ".frames"), { recursive: true, force: true });
 const resultsPath = flag("results", join(outDir, "results.json"));
 writeFileSync(resultsPath, JSON.stringify(results, null, 2));

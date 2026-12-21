@@ -18,7 +18,7 @@ of app:
   0,0).
 
 ```
-node run.mjs <spec.json> [--out <dir>] [--only a,b] [--port 9223] [--url <web app>] [--headed] [--results <file>]
+node run.mjs <spec.json> [--out <dir>] [--only a,b] [--port 9223] [--url <web app>] [--headed] [--no-lock] [--results <file>]
 node merge-results.mjs <checklist.md> <out.json> <unit-results.json> <app-results.json>
 node setup.ts <repo> [--upgrade-tauri] [--check]   # once per Tauri repo
 ```
@@ -164,6 +164,24 @@ top.
   runner's own searches and expects skip. Nothing animates by itself (WebKit
   pauses animations in a window that is off screen); the runner moves each mark
   a step at a time.
+
+## While it runs
+
+- **A heads-up bar** at the top of the window says which test (3 of 8), which
+  step (2/4) and what it is doing, with a progress line. It moves to the
+  bottom when the target is near the top. Everything but the target dims, and
+  each test ends with a pass or fail card in the middle (`"resultHold"` ms,
+  default 900, so the recording catches it).
+- **Your input is paused** while the window is on your screen (a Tauri app,
+  or a browser with `--headed`, `--display` or `--window-position`): clicks,
+  keys, scrolling and typing you do in the window are dropped, so a stray
+  click can't spoil a test. The runner's own actions are page script and
+  still go through. The window's close, minimise and move buttons still work.
+- **"Agent is testing — click here to take over"**, in a corner, gives the
+  window back: the runner stops after the current step, marks that test
+  `skip` ("the person took over") and the tests after it too, and writes
+  the results. `--no-lock` (or `"lock": false`) leaves your input alone.
+- A headless run has no lock and no corner: nobody can touch its window.
 
 ## Writing a spec: lessons
 

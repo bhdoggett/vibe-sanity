@@ -53,7 +53,10 @@ it needs is refused by `set`, and by `serve` and `report` later.
   ```
 
   Iterate on the spec with `--only <test>` until a failure is the app's and
-  not the spec's. **Look at a frame of each recording before you trust a
+  not the spec's. When the window is on the person's screen (a Tauri app, or
+  a headed browser), their input to it is paused while tests run, with a
+  corner to take over. If they take over, the runner stops and marks the rest
+  `skip`: ask them before running again. **Look at a frame of each recording before you trust a
   pass** (`ffmpeg -ss 2 -i x.mp4 -frames:v 1 f.png`, then read the image).
 
 - **Tauri desktop app:** the same runner, through a debug-only bridge. If
