@@ -278,6 +278,8 @@ textarea.note {
 .agent-fail { --tone: var(--problem); }
 .agent-skip { --tone: var(--muted); }
 .agent-covered { --tone: var(--covered); }
+.agent-needs_human { --tone: var(--covered); }
+.agent-blocked { --tone: var(--skipped); }
 .agent details { display: inline-block; margin: 0 0 0 8px; vertical-align: top; }
 .agent details[open] { display: block; margin: 6px 0 0; }
 .agent summary { cursor: pointer; color: var(--covered); font-size: 12px; list-style: none; }

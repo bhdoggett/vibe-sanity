@@ -220,7 +220,19 @@ test("renderHtml: an open covered test shows in the progress bar in the badge's 
   const html = renderHtml(list);
   assertStringIncludes(html, ".strip button.covered {");
   assertStringIncludes(html, ".agent-covered { --tone: var(--covered); }");
-  assertStringIncludes(html, "li.dataset.agent === 'covered' ? 'covered'");
+  assertStringIncludes(html, "['covered', 'needs_human', 'blocked'].includes(li.dataset.agent) ? 'covered'");
+});
+
+test("needs_human and blocked are statuses with their own badges, starting unticked", () => {
+  const list = parseChecklist("# T\n\n## A\n- looks right on a phone\n- export to S3\n");
+  applyResults(list, [
+    { match: "looks right", status: "needs_human", note: "only a person can judge the layout" },
+    { match: "export", status: "blocked", note: "no S3 credentials here" },
+  ]);
+  const html = renderHtml(list);
+  assertStringIncludes(html, '<span class="badge">Needs a person</span>');
+  assertStringIncludes(html, '<div class="agent agent-blocked"><span class="badge">Claude: blocked</span>');
+  assertEquals(summarize(list, {}).counts, { done: 0, problem: 0, skipped: 0, open: 2 });
 });
 
 test("a result with a video shows a player, and links the GIF beside it", () => {

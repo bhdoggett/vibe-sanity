@@ -1,0 +1,243 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const CLI = new URL("./cli.ts", import.meta.url).pathname;
+
+function sh(cwd: string, cmd: string, ...args: string[]) {
+  const r = spawnSync(cmd, args, { cwd, encoding: "utf8" });
+  if (r.status !== 0) throw new Error(`${cmd} ${args.join(" ")}: ${r.stderr}`);
+  return r.stdout.trim();
+}
+
+function cli(cwd: string, env: Record<string, string>, ...args: string[]) {
+  const r = spawnSync(process.execPath, [CLI, ...args], { cwd, encoding: "utf8", env: { ...process.env, ...env } });
+  return { code: r.status, out: r.stdout, err: r.stderr };
+}
+
+/** A repo with one commit, and a run started on it with three items. */
+function setup() {
+  const repo = mkdtempSync(join(tmpdir(), "vs-repo-"));
+  sh(repo, "git", "init", "-q", "-b", "feature/lock");
+  sh(repo, "git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "start");
+  writeFileSync(join(repo, "app.txt"), "v1\n");
+  sh(repo, "git", "add", "app.txt");
+  sh(repo, "git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "app");
+  const init = cli(repo, {}, "init", "--title", "Lock toggle");
+  assert.equal(init.code, 0, init.err);
+  const dir = init.out.trim();
+  const run = JSON.parse(readFileSync(join(dir, "run.json"), "utf8"));
+  run.sections = [{
+    heading: "Core",
+    items: [
+      { id: "lock-route", text: "Lock route returns 200 and persists locked: false", origin: "review", surface: "api", evidence: [] },
+      { id: "lock-toggle", text: "Lock toggle turns off and stays off after reload", origin: "review", surface: "ui", evidence: [] },
+      { id: "unit-tests", text: "Lock reducer handles unlock", origin: "review", evidence: [] },
+    ],
+  }];
+  writeFileSync(join(dir, "run.json"), JSON.stringify(run, null, 2));
+  return { repo, dir };
+}
+
+const readRun = (dir: string) => JSON.parse(readFileSync(join(dir, "run.json"), "utf8"));
+
+test("init makes a run folder named for the branch and commit, ignored by git", () => {
+  const { repo, dir } = setup();
+  const sha = sh(repo, "git", "rev-parse", "--short=7", "HEAD");
+  assert.equal(realpathSync(dir), realpathSync(join(repo, ".vibe-sanity/runs", `feature-lock-${sha}`)));
+  assert.equal(readFileSync(join(repo, ".vibe-sanity/.gitignore"), "utf8"), "*\n");
+  assert.equal(sh(repo, "git", "status", "--porcelain"), "");
+  const run = readRun(dir);
+  assert.equal(run.schema_version, 1);
+  assert.equal(run.branch, "feature/lock");
+  assert.equal(run.dirty, false);
+});
+
+test("set refuses a pass with no evidence; run and attach add evidence that makes it valid", () => {
+  const { repo, dir } = setup();
+  const refused = cli(repo, {}, "set", dir, "lock-route", "pass");
+  assert.equal(refused.code, 1);
+  assert.match(refused.err, /item lock-route: pass needs evidence/);
+  assert.equal(readRun(dir).sections[0].items[0].status, undefined);
+
+  const ran = cli(repo, {}, "run", dir, "--item", "lock-route", "--", process.execPath, "-e",
+    "console.log('POST /lock 200 {\"locked\":false}'); console.log('Authorization: Bearer abcdefghijklmnop')");
+  assert.equal(ran.code, 0, ran.err);
+  const e = readRun(dir).sections[0].items[0].evidence[0];
+  assert.equal(e.kind, "command");
+  assert.equal(e.exit_code, 0);
+  assert.match(e.text, /POST \/lock 200/);
+  assert.doesNotMatch(e.text, /abcdefghijklmnop/, "output is redacted");
+  assert.doesNotMatch(readFileSync(join(dir, e.path), "utf8"), /abcdefghijklmnop/, "the log file too");
+  assert.equal(cli(repo, {}, "set", dir, "lock-route", "pass", "--note", "read back locked:false").code, 0);
+
+  // A ui item needs a recording to pass.
+  writeFileSync(join(repo, "toggle.gif"), "GIF89a");
+  assert.equal(cli(repo, {}, "attach", dir, "--item", "lock-toggle", "--kind", "screenshot", "--summary", "x", "--path", join(repo, "toggle.gif")).code, 1);
+  assert.equal(cli(repo, {}, "attach", dir, "--item", "lock-toggle", "--kind", "recording", "--summary", "toggled, reloaded", "--path", join(repo, "toggle.gif")).code, 0);
+  const rec = readRun(dir).sections[0].items[1].evidence[0];
+  assert.equal(rec.path, "evidence/toggle.gif", "the file is copied into the run");
+  assert.equal(cli(repo, {}, "set", dir, "lock-toggle", "pass").code, 0);
+  // unit-tests has no status yet: not run is allowed, and the report says so.
+  assert.equal(cli(repo, {}, "validate", dir).code, 0);
+});
+
+test("a failing command keeps its exit code, and covered needs test evidence", () => {
+  const { repo, dir } = setup();
+  const r = cli(repo, {}, "run", dir, "--item", "unit-tests", "--kind", "test", "--", process.execPath, "-e", "console.error('1 failing'); process.exit(3)");
+  assert.equal(r.code, 3);
+  const e = readRun(dir).sections[0].items[2].evidence[0];
+  assert.equal(e.exit_code, 3);
+  assert.match(e.text, /--- stderr ---\n1 failing/);
+  assert.equal(cli(repo, {}, "set", dir, "unit-tests", "covered").code, 0);
+});
+
+test("import brings in runner results: recordings copied and hashed, statuses set", () => {
+  const { repo, dir } = setup();
+  const rec = mkdtempSync(join(tmpdir(), "vs-rec-"));
+  writeFileSync(join(rec, "toggle.gif"), "GIF89a");
+  writeFileSync(join(rec, "toggle.mp4"), "mp4");
+  writeFileSync(join(rec, "results.json"), JSON.stringify([
+    { match: "lock toggle turns off", status: "pass", note: "toggled", evidence: " 1. click Lock", gif: "toggle.gif", video: "toggle.mp4" },
+    { match: "nothing like this", status: "pass", note: "" },
+  ]));
+  const r = cli(repo, {}, "import", dir, join(rec, "results.json"));
+  assert.equal(r.code, 1, "an unmatched entry is reported");
+  assert.match(r.err, /"nothing like this" matched 0 items/);
+  const it = readRun(dir).sections[0].items[1];
+  assert.equal(it.status, "pass");
+  assert.deepEqual(it.evidence.map((e: { kind: string; origin: string }) => `${e.kind}/${e.origin}`), ["recording/runner", "recording/runner", "log/runner"]);
+  assert.ok(existsSync(join(dir, "evidence/toggle.mp4")));
+});
+
+test("report and serve refuse a run whose evidence file changed after it was recorded", () => {
+  const { repo, dir } = setup();
+  writeFileSync(join(repo, "shot.png"), "png");
+  cli(repo, {}, "attach", dir, "--item", "lock-route", "--kind", "screenshot", "--summary", "s", "--path", join(repo, "shot.png"));
+  cli(repo, {}, "set", dir, "lock-route", "fail", "--note", "500 on unlock");
+  assert.equal(cli(repo, {}, "report", dir).code, 0);
+  writeFileSync(join(dir, "evidence/shot.png"), "edited");
+  const rep = cli(repo, {}, "report", dir);
+  assert.equal(rep.code, 1);
+  assert.match(rep.err, /changed after it was recorded/);
+  const serve = cli(repo, {}, "serve", dir, "--no-open");
+  assert.equal(serve.code, 1);
+  assert.match(serve.err, /not valid/);
+});
+
+test("report marks evidence taken on an older commit or with uncommitted changes", () => {
+  const { repo, dir } = setup();
+  writeFileSync(join(repo, "app.txt"), "v2\n"); // dirty
+  cli(repo, {}, "run", dir, "--item", "lock-route", "--", process.execPath, "-e", "console.log('ok')");
+  cli(repo, {}, "set", dir, "lock-route", "pass");
+  sh(repo, "git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "fix");
+  const md = cli(repo, {}, "report", dir).out;
+  assert.match(md, /checked on [0-9a-f]{7}, uncommitted changes/);
+  assert.match(md, /HEAD is now `[0-9a-f]{7}`/);
+  assert.ok(existsSync(join(dir, "report.md")));
+});
+
+// ---------- share, against a fake gh ----------
+
+/** A fake gh: answers from a JSON state file and logs every call. */
+function fakeGh(state: object): { bin: string; stateFile: string; calls: () => string[][] } {
+  const d = mkdtempSync(join(tmpdir(), "vs-gh-"));
+  const stateFile = join(d, "state.json");
+  const log = join(d, "calls.jsonl");
+  writeFileSync(stateFile, JSON.stringify({ comments: [], nextId: 1, refs: {}, ...state }));
+  const script = join(d, "gh.mjs");
+  writeFileSync(script, `
+import { readFileSync, writeFileSync, appendFileSync } from "node:fs";
+const args = process.argv.slice(2);
+appendFileSync(${JSON.stringify(log)}, JSON.stringify(args) + "\\n");
+const st = JSON.parse(readFileSync(${JSON.stringify(stateFile)}, "utf8"));
+const save = () => writeFileSync(${JSON.stringify(stateFile)}, JSON.stringify(st));
+const input = () => { const i = args.indexOf("--input"); const f = args[i + 1]; return JSON.parse(f === "-" ? readFileSync(0, "utf8") : readFileSync(f, "utf8")); };
+const out = (v) => process.stdout.write(JSON.stringify(v));
+const path = args.find((a) => a.startsWith("repos/")) ?? "";
+if (args[0] === "pr") out(st.pr);
+else if (args[0] === "repo") out(st.repo);
+else if (args[1] === "user") process.stdout.write("me\\n");
+else if (args.includes("--paginate")) out([st.comments]);
+else if (args.includes("PATCH") && path.includes("/issues/comments/")) {
+  const c = st.comments.find((c) => String(c.id) === path.split("/").pop()); c.body = input().body; save(); out(c);
+} else if (path.endsWith("/comments")) { const c = { id: st.nextId++, body: input().body, user: { login: "me" } }; st.comments.push(c); save(); out(c); }
+else if (path.includes("/git/ref/heads/")) { const r = st.refs.evidence; if (!r) { process.stderr.write("Not Found"); process.exit(1); } out({ object: { sha: r } }); }
+else if (path.endsWith("/git/blobs")) out({ sha: "blob" + Math.random() });
+else if (path.includes("/git/commits/")) out({ tree: { sha: "tree0" } });
+else if (path.endsWith("/git/trees")) out({ sha: "tree1" });
+else if (path.endsWith("/git/commits")) out({ sha: "c0ffee" });
+else if (path.includes("/git/refs")) { st.refs.evidence = "c0ffee"; save(); out({}); }
+else { process.stderr.write("fake gh: unknown " + args.join(" ")); process.exit(1); }
+`);
+  const bin = join(d, "gh");
+  writeFileSync(bin, `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`);
+  chmodSync(bin, 0o755);
+  return {
+    bin,
+    stateFile,
+    calls: () => readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)),
+  };
+}
+
+function sharedRun() {
+  const s = setup();
+  writeFileSync(join(s.repo, "toggle.gif"), "GIF89a");
+  cli(s.repo, {}, "attach", s.dir, "--item", "lock-toggle", "--kind", "recording", "--summary", "toggled", "--path", join(s.repo, "toggle.gif"));
+  cli(s.repo, {}, "set", s.dir, "lock-toggle", "pass");
+  return s;
+}
+
+const PR = { number: 7, url: "https://github.com/o/r/pull/7", isCrossRepository: false };
+
+test("share twice leaves one updated comment, and leaves the branch and working tree alone", () => {
+  const { repo, dir } = sharedRun();
+  const gh = fakeGh({ pr: PR, repo: { nameWithOwner: "o/r", visibility: "PRIVATE" } });
+  const before = [sh(repo, "git", "rev-parse", "--abbrev-ref", "HEAD"), sh(repo, "git", "status", "--porcelain")];
+  const first = cli(repo, { VIBE_SANITY_GH: gh.bin }, "share", dir);
+  assert.equal(first.code, 0, first.err);
+  assert.match(first.out, /Posted the report/);
+  cli(repo, {}, "set", dir, "lock-route", "blocked", "--note", "no db");
+  const second = cli(repo, { VIBE_SANITY_GH: gh.bin }, "share", dir);
+  assert.match(second.out, /Updated the report/);
+  const st = JSON.parse(readFileSync(gh.stateFile, "utf8"));
+  assert.equal(st.comments.length, 1);
+  assert.match(st.comments[0].body, /^<!-- vibe-sanity:report -->/);
+  assert.match(st.comments[0].body, /2 need a person/, "blocked, and one not run");
+  assert.match(st.comments[0].body, /1 evidence file \(recordings, screenshots\) stayed local/);
+  assert.equal(gh.calls().some((c) => c.join(" ").includes("git/blobs")), false, "nothing uploaded without the flag");
+  assert.deepEqual([sh(repo, "git", "rev-parse", "--abbrev-ref", "HEAD"), sh(repo, "git", "status", "--porcelain")], before);
+});
+
+test("share uploads evidence only when asked, never from a fork, and from a public repo only with --public", () => {
+  const { repo, dir } = sharedRun();
+  const uploads = (gh: ReturnType<typeof fakeGh>) => gh.calls().filter((c) => c.join(" ").includes("git/blobs")).length;
+
+  const fork = fakeGh({ pr: { ...PR, isCrossRepository: true }, repo: { nameWithOwner: "o/r", visibility: "PRIVATE" } });
+  cli(repo, { VIBE_SANITY_GH: fork.bin }, "share", dir, "--upload-evidence");
+  assert.equal(uploads(fork), 0);
+  assert.match(JSON.parse(readFileSync(fork.stateFile, "utf8")).comments[0].body, /comes from a fork/);
+
+  const pub = fakeGh({ pr: PR, repo: { nameWithOwner: "o/r", visibility: "PUBLIC" } });
+  cli(repo, { VIBE_SANITY_GH: pub.bin }, "share", dir, "--upload-evidence");
+  assert.equal(uploads(pub), 0);
+  assert.match(JSON.parse(readFileSync(pub.stateFile, "utf8")).comments[0].body, /the repo is public/);
+
+  const ok = fakeGh({ pr: PR, repo: { nameWithOwner: "o/r", visibility: "PUBLIC" } });
+  const r = cli(repo, { VIBE_SANITY_GH: ok.bin }, "share", dir, "--upload-evidence", "--public");
+  assert.equal(r.code, 0, r.err);
+  assert.equal(uploads(ok), 1);
+  assert.match(JSON.parse(readFileSync(ok.stateFile, "utf8")).comments[0].body, /\(https:\/\/github\.com\/o\/r\/blob\/c0ffee\/.+\/evidence\/toggle\.gif\?raw=true\)/);
+});
+
+test("share --dry-run posts nothing", () => {
+  const { repo, dir } = sharedRun();
+  const gh = fakeGh({ pr: PR, repo: { nameWithOwner: "o/r", visibility: "PRIVATE" } });
+  const r = cli(repo, { VIBE_SANITY_GH: gh.bin }, "share", dir, "--dry-run");
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /^<!-- vibe-sanity:report -->/);
+  assert.equal(JSON.parse(readFileSync(gh.stateFile, "utf8")).comments.length, 0);
+});

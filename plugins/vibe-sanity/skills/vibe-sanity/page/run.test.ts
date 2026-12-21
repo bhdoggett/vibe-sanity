@@ -1,0 +1,236 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { renderHtml } from "./checklist.ts";
+import {
+  buildReport,
+  commitMark,
+  type Evidence,
+  reportMarkdown,
+  type Run,
+  type RunItem,
+  runFolderName,
+  runToChecklist,
+  sha256File,
+  validateRun,
+} from "./run.ts";
+
+const C1 = "1111111111111111111111111111111111111111";
+const C2 = "2222222222222222222222222222222222222222";
+
+const ev = (kind: Evidence["kind"], extra: Partial<Evidence> = {}): Evidence => ({
+  kind,
+  origin: "verifier",
+  summary: `${kind} evidence`,
+  text: kind === "recording" || kind === "screenshot" ? undefined : "something seen",
+  commit: C1,
+  ...extra,
+});
+
+const item = (id: string, extra: Partial<RunItem> = {}): RunItem => ({
+  id,
+  text: `Check ${id}`,
+  origin: "review",
+  evidence: [],
+  ...extra,
+});
+
+function makeRun(items: RunItem[], extra: Partial<Run> = {}): Run {
+  return {
+    schema_version: 1,
+    title: "PR 7",
+    branch: "feature",
+    commit: C1,
+    dirty: false,
+    created_at: "2026-12-21T00:00:00Z",
+    roles: { separate: true },
+    sections: [{ heading: "Core", items }],
+    not_covered: ["Copy on the empty state"],
+    ...extra,
+  };
+}
+
+function runDirWith(files: Record<string, string> = {}): string {
+  const dir = mkdtempSync(join(tmpdir(), "vs-run-"));
+  mkdirSync(join(dir, "evidence"));
+  for (const [p, body] of Object.entries(files)) writeFileSync(join(dir, p), body);
+  return dir;
+}
+
+const problems = (run: Run, dir = runDirWith()) => validateRun(run, { dir });
+
+test("a run with evidence for every status is valid", () => {
+  const dir = runDirWith({ "evidence/a.gif": "GIF89a" });
+  const sha = sha256File(join(dir, "evidence/a.gif"));
+  const run = makeRun([
+    item("ui-pass", { surface: "ui", status: "pass", evidence: [ev("recording", { path: "evidence/a.gif", sha256: sha })] }),
+    item("api-pass", { surface: "api", status: "pass", evidence: [ev("http")] }),
+    item("broken", { status: "fail", evidence: [ev("http")] }),
+    item("unit", { status: "covered", evidence: [ev("test")] }),
+    item("no-creds", { status: "blocked", note: "no S3 credentials" }),
+    item("looks", { status: "needs_human", note: "layout on a phone" }),
+    item("later", { status: "skip", note: "out of scope" }),
+    item("not-run-yet"),
+  ]);
+  assert.deepEqual(problems(run, dir), []);
+});
+
+test("pass and fail without evidence are rejected", () => {
+  const p = problems(makeRun([item("a", { status: "pass" }), item("b", { status: "fail" })]));
+  assert.deepEqual(p, ["item a: pass needs evidence", "item b: fail needs evidence"]);
+});
+
+test("a ui pass needs a recording; code-reading alone can't pass anything", () => {
+  const p = problems(makeRun([
+    item("ui", { surface: "ui", status: "pass", evidence: [ev("http")] }),
+    item("read", { status: "pass", evidence: [ev("code")] }),
+  ]));
+  assert.match(p[0], /^item ui: a ui pass needs a recording/);
+  assert.match(p[1], /^item read: pass needs evidence from running it/);
+});
+
+test("covered needs test evidence; blocked, needs_human and skip need a reason", () => {
+  const p = problems(makeRun([
+    item("c", { status: "covered", evidence: [ev("http")] }),
+    item("b", { status: "blocked" }),
+    item("h", { status: "needs_human", note: "  " }),
+    item("s", { status: "skip" }),
+  ]));
+  assert.deepEqual(p, [
+    "item c: covered needs test evidence naming the tests",
+    "item b: blocked needs a note saying why",
+    "item h: needs_human needs a note saying why",
+    "item s: skip needs a note saying why",
+  ]);
+});
+
+test("not_covered is required, and the schema version and ids are checked", () => {
+  const run = makeRun([item("dup"), item("dup"), item("Bad Id")], { schema_version: 2 as 1 });
+  delete (run as Partial<Run>).not_covered;
+  const p = problems(run);
+  assert.ok(p.includes("run: schema_version must be 1"));
+  assert.ok(p.some((x) => x.startsWith("run: not_covered is required")));
+  assert.ok(p.includes("item dup: id is used twice"));
+  assert.ok(p.includes("item Bad Id: id must be lowercase letters, digits and dashes"));
+});
+
+test("an empty checklist is not a run yet", () => {
+  assert.deepEqual(problems(makeRun([])), ["run: no items: the reviewer has not written the checklist yet"]);
+});
+
+test("evidence files must be inside the run folder and match their sha256", () => {
+  const dir = runDirWith({ "evidence/a.png": "png" });
+  const outside = mkdtempSync(join(tmpdir(), "vs-out-"));
+  writeFileSync(join(outside, "x.png"), "x");
+  symlinkSync(join(outside, "x.png"), join(dir, "evidence/link.png"));
+  const sha = sha256File(join(dir, "evidence/a.png"));
+  const shot = (path: string, sha256 = sha) => ev("screenshot", { path, sha256 });
+  const p = problems(makeRun([
+    item("ok", { status: "fail", evidence: [shot("evidence/a.png")] }),
+    item("abs", { status: "fail", evidence: [shot(join(outside, "x.png"))] }),
+    item("up", { status: "fail", evidence: [shot("../x.png")] }),
+    item("link", { status: "fail", evidence: [shot("evidence/link.png")] }),
+    item("changed", { status: "fail", evidence: [shot("evidence/a.png", "0".repeat(64))] }),
+    item("gone", { status: "fail", evidence: [shot("evidence/missing.png")] }),
+    item("nohash", { status: "fail", evidence: [ev("screenshot", { path: "evidence/a.png" })] }),
+  ]), dir);
+  assert.deepEqual(p.map((x) => x.split(":")[0]), [
+    "item abs evidence 1",
+    "item up evidence 1",
+    "item link evidence 1",
+    "item changed evidence 1",
+    "item gone evidence 1",
+    "item nohash evidence 1",
+  ]);
+  assert.match(p[3], /changed after it was recorded/);
+  assert.match(p[4], /is missing/);
+});
+
+test("evidence needs an origin, a commit, and no secrets", () => {
+  const p = problems(makeRun([
+    item("a", { status: "fail", evidence: [ev("http", { origin: "person" as "verifier", commit: "nope" })] }),
+    item("b", { status: "fail", evidence: [ev("http", { text: "Authorization: Bearer abcdefghijkl" })] }),
+  ]));
+  assert.ok(p.some((x) => x.startsWith("item a evidence 1: origin must be")));
+  assert.ok(p.some((x) => x.startsWith("item a evidence 1: commit must be")));
+  assert.ok(p.some((x) => x.startsWith("item b evidence 1: text holds what looks like a secret")));
+});
+
+test("command evidence must carry the command and its exit code", () => {
+  const p = problems(makeRun([item("a", { status: "fail", evidence: [ev("command")] })]));
+  assert.match(p[0], /command evidence needs command and exit_code/);
+});
+
+test("commit marks: evidence from an older commit or a dirty tree", () => {
+  assert.deepEqual(commitMark(item("a", { evidence: [ev("http")] }), C1), { dirty: false });
+  assert.deepEqual(commitMark(item("a", { evidence: [ev("http")] }), C1.slice(0, 7)), { dirty: false });
+  assert.deepEqual(commitMark(item("a", { evidence: [ev("http", { dirty: true })] }), C2), { olderCommit: "1111111", dirty: true });
+});
+
+test("the page shows found items, older-commit marks and one-context runs", () => {
+  const run = makeRun(
+    [item("f", { origin: "found-in-review", status: "fail", note: "null deref", evidence: [ev("code")] })],
+    { roles: { separate: false } },
+  );
+  const list = runToChecklist(run, "/run", C2);
+  assert.equal(list.sections[0].items[0].text, "**Found in review:** Check f");
+  assert.equal(list.sections[0].items[0].agent?.note, "null deref (checked on 1111111)");
+  assert.match(list.intro.join(" "), /Roles run in one context/);
+  assert.match(list.intro.join(" "), /\*\*Not covered \(lower risk\):\*\* Copy on the empty state\./);
+  assert.match(renderHtml(list), /Found in review:<\/strong> Check f/);
+});
+
+test("report: a person's mark wins, counts come from the data, every section is there", () => {
+  const run = makeRun([
+    item("p", { status: "pass", evidence: [ev("http")] }),
+    item("f", { status: "fail", evidence: [ev("http")] }),
+    item("h", { status: "needs_human", note: "phone layout" }),
+    item("h2", { status: "needs_human", note: "dark mode" }),
+    item("s", { status: "skip", note: "later" }),
+    item("x"),
+  ], { not_covered: [] });
+  const state = { "0.2": { done: true }, "0.3": { problem: true, note: "text overlaps" } };
+  const rep = buildReport(run, state, C1, false);
+  assert.deepEqual(
+    { ...rep.counts },
+    { failed: 2, needs_person: 1, passed: 2, skipped: 1, not_covered: 0, total: 6, person_checked: 2 },
+  );
+  const md = reportMarkdown(rep);
+  for (const h of ["### Failed (2)", "### Needs a person (1)", "### Passed (2)", "### Not covered (lower risk) (0)", "### Skipped (1)"]) {
+    assert.ok(md.includes(h), h);
+  }
+  assert.match(md, /_None: the reviewer listed no lower-risk checks/);
+  assert.match(md, /> Person: text overlaps/);
+  assert.match(md, /person: checked; verifier: needs a person/);
+  assert.match(md, /\*\*2 failed · 1 need a person · 2 passed · 1 skipped\*\* · 0 not covered · 2 decided by a person/);
+});
+
+test("report: marks the page filled in from the verifier's status are not the person's", () => {
+  const run = makeRun([item("p", { status: "pass", evidence: [ev("http")] }), item("f", { status: "fail", evidence: [ev("http")] })]);
+  const rep = buildReport(run, { "0.0": { done: true, seeded: true }, "0.1": { problem: true, seeded: true, note: "confirmed" } }, C1, false);
+  assert.equal(rep.counts.person_checked, 0);
+  assert.deepEqual(rep.items.map((i) => i.decidedBy), ["verifier: pass", "verifier: fail"]);
+  assert.equal(rep.items[1].personNote, "confirmed");
+});
+
+test("report: one-context runs, dirty runs and a moved HEAD are stated", () => {
+  const run = makeRun([item("p", { status: "pass", evidence: [ev("http")] })], { roles: { separate: false }, dirty: true });
+  const md = reportMarkdown(buildReport(run, {}, C2, true));
+  assert.match(md, /`1111111` with uncommitted changes/);
+  assert.match(md, /HEAD is now `2222222` \(dirty\)/);
+  assert.match(md, /Roles run in one context/);
+  assert.match(md, /checked on 1111111/);
+});
+
+test("report: uploaded evidence is linked", () => {
+  const run = makeRun([item("p", { status: "fail", evidence: [ev("screenshot", { path: "evidence/a.png", sha256: "0".repeat(64) })] })]);
+  const md = reportMarkdown(buildReport(run, {}, C1, false), (p) => `https://x/${p}`);
+  assert.match(md, /\[screenshot: screenshot evidence\]\(https:\/\/x\/evidence\/a\.png\)/);
+});
+
+test("runFolderName", () => {
+  assert.equal(runFolderName("feat/Lock Toggle", C1), "feat-lock-toggle-1111111");
+  assert.equal(runFolderName("///", C1), "detached-1111111");
+});

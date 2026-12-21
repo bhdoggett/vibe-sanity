@@ -1,0 +1,387 @@
+/**
+ * Commands that work on a run folder: init, validate, set, run, attach,
+ * import, report, and serve / render of a run. Each takes parsed arguments
+ * and returns an exit code, so tests can call them directly.
+ */
+import { spawnSync } from "node:child_process";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { basename, dirname, extname, join, resolve } from "node:path";
+import { homedir } from "node:os";
+import { type PageState, parsePageState, parseResults, renderHtml, resolvePath } from "./checklist.ts";
+import { gitState, gitStateOrNone } from "./git.ts";
+import { redact } from "./redact.ts";
+import {
+  allRunItems,
+  buildReport,
+  EVIDENCE_KINDS,
+  EVIDENCE_ORIGINS,
+  type Evidence,
+  type EvidenceKind,
+  type EvidenceOrigin,
+  loadRun,
+  newRun,
+  reportMarkdown,
+  type Run,
+  runFolderName,
+  runToChecklist,
+  sha256File,
+  STATUSES,
+  type Status,
+  validateRun,
+} from "./run.ts";
+import { openInBrowser, servePage } from "./server.ts";
+
+export const RUNS_DIR = ".vibe-sanity/runs";
+
+export interface Args {
+  positional: string[];
+  flags: Record<string, string | true>;
+  /** Everything after a bare `--`. */
+  rest: string[];
+}
+
+export function parseArgs(argv: string[], valued: string[]): Args {
+  const out: Args = { positional: [], flags: {}, rest: [] };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === "--") {
+      out.rest = argv.slice(i + 1);
+      break;
+    }
+    if (a.startsWith("--")) {
+      const name = a.slice(2);
+      if (valued.includes(name)) out.flags[name] = argv[++i] ?? "";
+      else out.flags[name] = true;
+    } else out.positional.push(a);
+  }
+  return out;
+}
+
+const str = (args: Args, name: string): string | undefined => {
+  const v = args.flags[name];
+  return typeof v === "string" ? v : undefined;
+};
+
+/** A run folder from a path to it or to its run.json. */
+export function runDir(path: string): string {
+  const full = resolve(path);
+  return basename(full) === "run.json" ? dirname(full) : full;
+}
+
+function readRaw(dir: string): Run {
+  const file = join(dir, "run.json");
+  if (!existsSync(file)) throw new Error(`No run.json in ${dir}; start one with \`cli.ts init\``);
+  return JSON.parse(readFileSync(file, "utf8"));
+}
+
+function writeRaw(dir: string, run: Run): void {
+  writeFileSync(join(dir, "run.json"), JSON.stringify(run, null, 2) + "\n");
+}
+
+function findItem(run: Run, id: string) {
+  const item = allRunItems(run).find((i) => i.id === id);
+  if (!item) throw new Error(`No item "${id}". Items: ${allRunItems(run).map((i) => i.id).join(", ") || "none yet"}`);
+  return item;
+}
+
+function itemProblems(run: Run, dir: string, id: string): string[] {
+  return validateRun(run, { dir }).filter((p) => p.startsWith(`item ${id}:`) || p.startsWith(`item ${id} `));
+}
+
+function readState(dir: string): PageState {
+  try {
+    return parsePageState(JSON.parse(readFileSync(join(dir, "page-state.json"), "utf8"))) ?? {};
+  } catch {
+    return {};
+  }
+}
+
+// ---------- init ----------
+
+/** Creates the run folder for the current branch and commit, and prints its path. */
+export function cmdInit(args: Args): number {
+  const g = gitState(str(args, "repo") ?? process.cwd());
+  const root = join(g.root, ".vibe-sanity");
+  const dir = join(g.root, RUNS_DIR, runFolderName(g.branch, g.commit));
+  mkdirSync(join(dir, "evidence"), { recursive: true });
+  // Runs stay out of git unless a team decides otherwise.
+  if (!existsSync(join(root, ".gitignore"))) writeFileSync(join(root, ".gitignore"), "*\n");
+  if (existsSync(join(dir, "run.json"))) {
+    console.log(dir);
+    console.error(`(run.json already exists for ${g.branch} at ${g.commit.slice(0, 7)}; using it)`);
+    return 0;
+  }
+  const title = str(args, "title") ?? `${g.branch} — verification`;
+  writeRaw(dir, newRun({ title, branch: g.branch, commit: g.commit, dirty: g.dirty }));
+  console.log(dir);
+  if (g.dirty) console.error("Note: the tree has uncommitted changes; the report will say so.");
+  return 0;
+}
+
+// ---------- validate ----------
+
+export function cmdValidate(args: Args): number {
+  const dir = runDir(args.positional[0] ?? ".");
+  const problems = validateRun(readRaw(dir), { dir });
+  if (!problems.length) {
+    console.log(`${join(dir, "run.json")}: valid`);
+    return 0;
+  }
+  console.error(`${join(dir, "run.json")}: ${problems.length} problem${problems.length > 1 ? "s" : ""}\n  - ${problems.join("\n  - ")}`);
+  return 1;
+}
+
+// ---------- set ----------
+
+/** Sets an item's status and note; refuses a status the item's evidence can't support. */
+export function cmdSet(args: Args): number {
+  const [path, id, status] = args.positional;
+  if (!path || !id || !status) throw new Error("usage: cli.ts set <run> <item-id> <status> [--note <text>]");
+  if (!STATUSES.includes(status as Status)) throw new Error(`status must be one of ${STATUSES.join(", ")}`);
+  const dir = runDir(path);
+  const run = readRaw(dir);
+  const item = findItem(run, id);
+  item.status = status as Status;
+  const note = str(args, "note");
+  if (note !== undefined) item.note = redact(note);
+  const problems = itemProblems(run, dir, id);
+  if (problems.length) {
+    console.error(`Not saved:\n  - ${problems.join("\n  - ")}`);
+    return 1;
+  }
+  writeRaw(dir, run);
+  console.log(`${id}: ${status}`);
+  return 0;
+}
+
+// ---------- evidence ----------
+
+function evidenceFor(dir: string, fields: Omit<Evidence, "commit" | "dirty">): Evidence {
+  const g = gitStateOrNone(dir);
+  return { ...fields, commit: g.commit, ...(g.dirty ? { dirty: true } : {}) };
+}
+
+/** Adds evidence to an item, or prints it when no item is named. Refuses evidence that is itself invalid. */
+function addEvidence(dir: string, id: string | undefined, e: Evidence): boolean {
+  if (!id) {
+    console.log(JSON.stringify(e, null, 2));
+    return true;
+  }
+  const run = readRaw(dir);
+  const item = findItem(run, id);
+  item.evidence.push(e);
+  const prefix = `item ${id} evidence ${item.evidence.length}:`;
+  const problems = validateRun(run, { dir }).filter((p) => p.startsWith(prefix));
+  if (problems.length) {
+    console.error(`Not added:\n  - ${problems.join("\n  - ")}`);
+    return false;
+  }
+  writeRaw(dir, run);
+  return true;
+}
+
+/** A free file name in the run's evidence folder. */
+function evidencePath(dir: string, name: string): string {
+  mkdirSync(join(dir, "evidence"), { recursive: true });
+  const ext = extname(name);
+  const stem = basename(name, ext).replace(/[^\w.-]+/g, "-").slice(0, 60) || "file";
+  let rel = `evidence/${stem}${ext}`;
+  for (let n = 2; existsSync(join(dir, rel)); n++) rel = `evidence/${stem}-${n}${ext}`;
+  return rel;
+}
+
+/** Copies a file into the run's evidence folder (unless it is already there) and hashes it. */
+function takeFile(dir: string, file: string): { path: string; sha256: string; copied: boolean } {
+  const src = resolve(file);
+  if (!existsSync(src) || !statSync(src).isFile()) throw new Error(`No file ${file}`);
+  const evidenceDir = resolve(dir, "evidence");
+  const rel = src.startsWith(evidenceDir + "/") ? src.slice(resolve(dir).length + 1) : evidencePath(dir, basename(src));
+  if (!src.startsWith(evidenceDir + "/")) copyFileSync(src, join(dir, rel));
+  return { path: rel, sha256: sha256File(join(dir, rel)), copied: !src.startsWith(evidenceDir + "/") };
+}
+
+function origin(args: Args, fallback: EvidenceOrigin): EvidenceOrigin {
+  const o = str(args, "origin") ?? fallback;
+  if (!EVIDENCE_ORIGINS.includes(o as EvidenceOrigin)) throw new Error(`--origin must be one of ${EVIDENCE_ORIGINS.join(", ")}`);
+  return o as EvidenceOrigin;
+}
+
+/**
+ * Runs a command and keeps what it printed as evidence, so the agent quotes
+ * the real output instead of describing it. The full output (redacted) goes
+ * to a log file in the run; the evidence carries its tail.
+ */
+export function cmdRun(args: Args): number {
+  const [path] = args.positional;
+  if (!path || !args.rest.length) {
+    throw new Error("usage: cli.ts run <run> [--item <id>] [--kind command|test] [--summary <text>] -- <command> [args...]");
+  }
+  const dir = runDir(path);
+  const kind = (str(args, "kind") ?? "command") as EvidenceKind;
+  if (!["command", "test"].includes(kind)) throw new Error("--kind must be command or test");
+  const [cmd, ...cmdArgs] = args.rest;
+  const started = Date.now();
+  const r = spawnSync(cmd, cmdArgs, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, cwd: process.cwd() });
+  const ms = Date.now() - started;
+  const exit = r.error ? 127 : r.status ?? 1;
+  const commandLine = redact(args.rest.map((a) => (/^[\w./:=@%+-]+$/.test(a) ? a : JSON.stringify(a))).join(" "));
+  const output = redact(
+    [r.stdout?.trim() ? r.stdout.trimEnd() : "", r.stderr?.trim() ? `--- stderr ---\n${r.stderr.trimEnd()}` : "", r.error ? String(r.error) : ""]
+      .filter(Boolean).join("\n"),
+  );
+  process.stdout.write(output ? output + "\n" : "");
+  const rel = evidencePath(dir, `${kind}-${basename(cmd)}-${new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19)}.log`);
+  writeFileSync(join(dir, rel), `$ ${commandLine}\n# exit ${exit}, ${ms} ms, in ${process.cwd()}\n\n${output}\n`);
+  const tail = output.split("\n").slice(-30).join("\n");
+  const e = evidenceFor(dir, {
+    kind,
+    origin: origin(args, "verifier"),
+    summary: str(args, "summary") ?? `exit ${exit}: ${commandLine}`.slice(0, 160),
+    command: commandLine,
+    exit_code: exit,
+    path: rel,
+    sha256: sha256File(join(dir, rel)),
+    ...(tail ? { text: tail } : {}),
+  });
+  if (!addEvidence(dir, str(args, "item"), e)) return 1;
+  console.error(`[vibe-sanity] exit ${exit}; log ${rel}${str(args, "item") ? ` added to ${str(args, "item")}` : ""}`);
+  return exit;
+}
+
+/** Adds a file (copied into the run) or a piece of text as evidence. */
+export function cmdAttach(args: Args): number {
+  const [path] = args.positional;
+  const kind = str(args, "kind") as EvidenceKind;
+  const id = str(args, "item");
+  const summary = str(args, "summary");
+  if (!path || !kind || !id || !summary) {
+    throw new Error("usage: cli.ts attach <run> --item <id> --kind <kind> --summary <text> (--path <file> | --text <text>) [--origin verifier]");
+  }
+  if (!EVIDENCE_KINDS.includes(kind)) throw new Error(`--kind must be one of ${EVIDENCE_KINDS.join(", ")}`);
+  if (kind === "command") throw new Error("command evidence comes from `cli.ts run -- <command>`, which records the real output");
+  const dir = runDir(path);
+  const file = str(args, "path");
+  const text = str(args, "text");
+  if (!file && !text) throw new Error("give --path <file> or --text <text>");
+  const taken = file ? takeFile(dir, file) : undefined;
+  const e = evidenceFor(dir, {
+    kind,
+    origin: origin(args, "verifier"),
+    summary: redact(summary),
+    ...(taken ? { path: taken.path, sha256: taken.sha256 } : {}),
+    ...(text ? { text: redact(text) } : {}),
+  });
+  if (!addEvidence(dir, id, e)) {
+    if (taken?.copied) rmSync(join(dir, taken.path));
+    return 1;
+  }
+  console.log(`${id}: added ${kind}${e.path ? ` ${e.path}` : ""}`);
+  return 0;
+}
+
+/**
+ * Brings in a results array, the format the runner writes (match, status,
+ * note, evidence, gif, video): recordings are copied into the run and hashed,
+ * step logs become log evidence, and the status and note are set.
+ */
+export function cmdImport(args: Args): number {
+  const [path, resultsFile] = args.positional;
+  if (!path || !resultsFile) throw new Error("usage: cli.ts import <run> <results.json> [--origin runner]");
+  const dir = runDir(path);
+  const run = readRaw(dir);
+  const entries = parseResults(JSON.parse(readFileSync(resultsFile, "utf8")));
+  const from = origin(args, "runner");
+  const items = allRunItems(run);
+  const touched: string[] = [];
+  const problems: string[] = [];
+  for (const r of entries) {
+    const needle = r.match.toLowerCase();
+    const hits = items.filter((i) => i.id === r.match || i.text.toLowerCase().includes(needle));
+    if (hits.length !== 1) {
+      problems.push(`"${r.match}" matched ${hits.length} items`);
+      continue;
+    }
+    const item = hits[0];
+    if (!STATUSES.includes(r.status as Status)) {
+      problems.push(`"${r.match}": status ${r.status} is not a run status`);
+      continue;
+    }
+    for (const key of ["gif", "video"] as const) {
+      if (!r[key]) continue;
+      const file = resolvePath(r[key]!, dirname(resolve(resultsFile)), homedir());
+      const { path: rel, sha256 } = takeFile(dir, file);
+      item.evidence.push(evidenceFor(dir, { kind: "recording", origin: from, summary: `recording (${key})`, path: rel, sha256 }));
+    }
+    if (r.evidence?.trim()) {
+      item.evidence.push(evidenceFor(dir, { kind: "log", origin: from, summary: "steps the runner took", text: redact(r.evidence) }));
+    }
+    item.status = r.status as Status;
+    if (r.note) item.note = redact(r.note);
+    touched.push(item.id);
+  }
+  writeRaw(dir, run);
+  console.log(`Imported ${touched.length} result${touched.length === 1 ? "" : "s"}: ${touched.join(", ")}`);
+  const invalid = touched.flatMap((id) => itemProblems(run, dir, id));
+  for (const p of [...problems, ...invalid]) console.error(`  - ${p}`);
+  return problems.length || invalid.length ? 1 : 0;
+}
+
+// ---------- report, serve, render ----------
+
+function writeReport(dir: string, run: Run, state: PageState): string {
+  const g = gitStateOrNone(dir);
+  const md = reportMarkdown(buildReport(run, state, g.commit, g.dirty));
+  writeFileSync(join(dir, "report.md"), md);
+  return md;
+}
+
+export function cmdReport(args: Args): number {
+  const dir = runDir(args.positional[0] ?? ".");
+  const run = loadRun(dir);
+  const md = writeReport(dir, run, readState(dir));
+  process.stdout.write(md);
+  console.error(`\nWrote ${join(dir, "report.md")}`);
+  return 0;
+}
+
+export function isRunPath(path: string): boolean {
+  const full = resolve(path);
+  return basename(full) === "run.json" || (existsSync(full) && statSync(full).isDirectory());
+}
+
+export async function cmdServeRun(args: Args, agent: string): Promise<number> {
+  const dir = runDir(args.positional[0]);
+  const run = loadRun(dir);
+  const g = gitStateOrNone(dir);
+  const list = runToChecklist(run, dir, g.commit);
+  const { how } = await servePage({
+    list,
+    agent,
+    initial: readState(dir),
+    port: Number(str(args, "port") ?? 0),
+    open: !args.flags["no-open"],
+    timeoutHours: Number(str(args, "timeout-hours") ?? 12),
+    banner: [`Report: ${join(dir, "report.md")}`],
+    save: async (state, finished) => {
+      writeFileSync(join(dir, "page-state.json"), JSON.stringify({ ...state }, null, 2));
+      if (finished) writeFileSync(join(dir, "finished"), new Date().toISOString() + "\n");
+      writeReport(dir, run, state);
+    },
+  });
+  const c = buildReport(run, readState(dir), g.commit, g.dirty).counts;
+  console.log(
+    `${how === "done" ? "Done" : "Timed out"}: ${c.failed} failed, ${c.needs_person} need a person, ${c.passed} passed, ${c.skipped} skipped. Report: ${join(dir, "report.md")}`,
+  );
+  return 0;
+}
+
+export function cmdRenderRun(args: Args, agent: string): number {
+  const dir = runDir(args.positional[0]);
+  const run = loadRun(dir);
+  const g = gitStateOrNone(dir);
+  const output = resolve(str(args, "output") ?? join(dir, "page.html"));
+  writeFileSync(output, renderHtml(runToChecklist(run, dir, g.commit), { agent }));
+  console.log(`Wrote ${output}`);
+  if (!args.flags["no-open"]) openInBrowser(output);
+  return 0;
+}
