@@ -270,3 +270,69 @@ test("person evidence is only allowed on carried items or in a snapshot", () => 
   const carried = makeRun([item("a", { status: "needs_human", note: "looks", evidence: [tick], paths: ["a"], carried: { run: "f-1111111", branch: "f", commit: C1 } })], { since: "v1" });
   assert.deepEqual(validateRun(carried, { dir: runDirWith(), files: false }), []);
 });
+
+const carriedFrom = { run: "f-1111111", branch: "f", pr: 7, commit: C1 };
+const personTick = (): Evidence => ({ kind: "person", origin: "person", summary: "Ticked done by a person", commit: C1 });
+
+test("report: carried passes get their own section and summary", () => {
+  const run = makeRun([item("c", { status: "pass", evidence: [ev("http")], paths: ["a"], carried: carriedFrom })], { since: "v1" });
+  const rep = buildReport(run, {}, C1, false);
+  assert.equal(rep.items[0].bucket, "carried");
+  assert.equal(rep.counts.carried, 1);
+  assert.equal(rep.counts.passed, 0);
+  const md = reportMarkdown(rep);
+  assert.match(md, /\*\*0 failed · 0 need a person · 1 passed \(1 carried over\) · 0 skipped\*\*/);
+  assert.ok(md.indexOf("### Passed (0)") < md.indexOf("### Carried over (1)"));
+  assert.match(md, /passed on `1111111` \(PR #7\)/);
+  // A seeded page mark is not the person's.
+  assert.equal(buildReport(run, { "0.0": { done: true, seeded: true } }, C1, false).items[0].bucket, "carried");
+  // No carried items: wording unchanged, and a run without `since` has no such section.
+  assert.doesNotMatch(reportMarkdown(buildReport(makeRun([item("p", { status: "pass", evidence: [ev("http")] })]), {}, C1, false)), /carried|Carried/);
+});
+
+test("report: a carried covered check still needs a person", () => {
+  const run = makeRun([item("c", { status: "covered", paths: ["a"], carried: carriedFrom })], { since: "v1" });
+  const rep = buildReport(run, {}, C1, false);
+  assert.equal(rep.items[0].bucket, "needs_person");
+  assert.equal(rep.counts.passed, 0);
+  assert.match(reportMarkdown(rep), /carried over from PR #7/);
+});
+
+test("report: a carried person tick passes unless the person unticks it", () => {
+  const run = makeRun([item("t", { status: "needs_human", evidence: [personTick()], paths: ["a"], carried: carriedFrom })], { since: "v1" });
+  for (const state of [{}, { "0.0": { done: true, seeded: true } }]) {
+    const rep = buildReport(run, state, C1, false);
+    assert.equal(rep.items[0].bucket, "passed");
+    assert.equal(rep.items[0].decidedBy, "person: checked on 1111111 (carried over from PR #7)");
+    assert.equal(rep.counts.person_checked, 1);
+  }
+  assert.equal(buildReport(run, { "0.0": { done: false } }, C1, false).items[0].bucket, "needs_person");
+  assert.equal(buildReport(run, { "0.0": { problem: true } }, C1, false).items[0].bucket, "failed");
+});
+
+test("report: retired checks are listed only when there are some", () => {
+  const run = makeRun([], { since: "v1", retired: [{ id: "old", text: "Old check", reason: "feature removed" }] });
+  const md = reportMarkdown(buildReport(run, {}, C1, false));
+  assert.match(md, /### Retired \(1\)\n\n- Old check: feature removed/);
+  assert.doesNotMatch(reportMarkdown(buildReport(makeRun([]), {}, C1, false)), /Retired/);
+});
+
+test("page: carried badge, started ticks and the retired list", () => {
+  const run = makeRun([
+    item("c", { status: "pass", evidence: [ev("http")], paths: ["a"], carried: carriedFrom }),
+    item("t", { status: "needs_human", evidence: [personTick()], paths: ["a"], carried: { ...carriedFrom, pr: undefined, branch: "feat/x" } }),
+    item("n", { status: "covered", paths: ["a"], carried: carriedFrom }),
+  ], { since: "v1", retired: [{ id: "old", text: "Old check", reason: "feature removed" }] });
+  const list = runToChecklist(run, "/run", C1);
+  const [c, t, n] = list.sections[0].items.map((i) => i.agent!);
+  assert.equal(c.carried, "Carried over from PR #7");
+  assert.equal(t.carried, "Carried over from feat/x");
+  assert.ok(c.startDone && t.startDone && !n.startDone);
+  assert.deepEqual(list.retired, [{ text: "Old check", reason: "feature removed" }]);
+  const html = renderHtml(list);
+  assert.match(html, /<span class="badge badge-carried">Carried over from PR #7<\/span>/);
+  assert.equal(html.match(/data-start-done="1"/g)?.length, 2);
+  assert.match(html, /<details class="retired">\s*<summary>Retired checks <span class="count">1<\/span><\/summary>\s*<ul><li>Old check: feature removed<\/li><\/ul>/);
+  assert.doesNotMatch(html, /<details class="retired" open/);
+  assert.doesNotMatch(renderHtml(runToChecklist(makeRun([]), "/run", C1)), /class="retired"/);
+});
