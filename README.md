@@ -154,11 +154,16 @@ first when it exists.
 
 ## Developing
 
-Edits in a clone are live if you add the clone as the marketplace:
+To try a clone, add it as the marketplace and install from it:
 
 ```
 /plugin marketplace add ~/code/vibe-sanity
+/plugin install vibe-sanity@vibe-sanity
 ```
+
+Installing copies the plugin into Claude Code's plugin cache, so after an edit
+run `/plugin marketplace update vibe-sanity` and reinstall (or bump the
+version in `plugin.json`) to pick it up.
 
 Tests: `node --test plugins/vibe-sanity/skills/vibe-sanity/page/`.
 Design: [docs/design.md](docs/design.md).

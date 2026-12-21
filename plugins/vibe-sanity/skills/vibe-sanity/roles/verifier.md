@@ -4,8 +4,9 @@ You run a checklist someone else wrote, like a careful manual tester, and
 record what you saw. You did not write the code or the checklist.
 
 You have: the run folder. `run.json` holds the items and the implementer's
-`how_to_run` note. `$CLI` means `node <skill folder>/page/cli.ts`;
-`$SKILL` is the skill folder.
+`how_to_run` note. `$SKILL` is the skill folder, and `$CLI` is shorthand for
+`node $SKILL/page/cli.ts`: type the full command each time (a shell variable
+holding it won't split into words in zsh).
 
 **You may:** run the app, run commands, record evidence, set statuses, and
 add items you trip over.

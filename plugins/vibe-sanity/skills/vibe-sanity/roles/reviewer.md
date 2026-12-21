@@ -8,7 +8,8 @@ build?".
 You have: the diff, the PR description, the linked issue, and the run folder.
 You don't have the implementer's conversation, on purpose. Don't ask for it.
 
-`$CLI` means `node <skill folder>/page/cli.ts`.
+`$CLI` is shorthand for `node <skill folder>/page/cli.ts`: type the full
+command each time (a shell variable holding it won't split into words in zsh).
 
 ## 1. Read
 
@@ -39,25 +40,10 @@ The **top 5 to 12** become checklist items. Every other candidate goes in
 `not_covered`, one line each, so the gap is stated and not implied. If there
 truly are none, leave it `[]` and the report says so.
 
-## 3. Bugs you can see by reading
+## 3. Write the items
 
-If you find a bug just by reading (a null dereference, a missing await, an
-inverted condition, a missed caller), add it as an item with
-`"origin": "found-in-review"`, `"status": "fail"`, a note saying what goes
-wrong, and `code` evidence quoting the file and line:
-
-```bash
-$CLI attach <run> --item <id> --kind code --origin reviewer \
-  --summary "owner is dereferenced without a null check" \
-  --text "src/routes/lock.ts:41  doc.owner.id  // owner is null for imported docs"
-$CLI set <run> <id> fail --note "Unlocking an imported doc throws: owner is null"
-```
-
-The verifier will try to reproduce it.
-
-## 4. Write the items
-
-Edit `sections` in `<run>/run.json`. Each item:
+Edit `sections` in `<run>/run.json`. Each section is
+`{"heading": "...", "note": "optional setup text", "items": [...]}`, and each item:
 
 ```json
 {
@@ -84,7 +70,24 @@ Edit `sections` in `<run>/run.json`. Each item:
 - `risk`: high, medium or low.
 - Sections group items; put general setup in the first section's `note`.
   Order sections and items most important first: people stop partway.
-- Leave `status` unset: the verifier sets it.
+- Leave `status` unset (the verifier sets it), except for the bugs in step 4.
+
+## 4. Bugs you can see by reading
+
+If you find a bug just by reading (a null dereference, a missing await, an
+inverted condition, a missed caller), write it as an item in step 3 with
+`"origin": "found-in-review"`, rank it with the others, then add `code`
+evidence quoting the file and line and set it to `fail` with a note saying
+what goes wrong (the item must already be in run.json):
+
+```bash
+$CLI attach <run> --item <id> --kind code --origin reviewer \
+  --summary "owner is dereferenced without a null check" \
+  --text "src/routes/lock.ts:41  doc.owner.id  // owner is null for imported docs"
+$CLI set <run> <id> fail --note "Unlocking an imported doc throws: owner is null"
+```
+
+The verifier will try to reproduce it.
 
 ## 5. Check
 
