@@ -198,7 +198,7 @@ Unchanged from the draft: one container, one data folder, a token for writers, r
 - [x] Items checked on an older commit or a dirty tree are marked.
 - [x] `run -- <command>` and secret redaction.
 - [x] The report has every mandatory section, counts from saved data.
-- [ ] A new user can install it and produce a report from the README alone.
+- [x] A new user can install it and produce a report from the README alone.
 
 ### Phase 2: GitHub sharing
 
