@@ -32,6 +32,8 @@ the run folder and match their sha256, and evidence from an older commit or
 with uncommitted changes is marked. Agents without sub-agents run the roles
 as separate steps, and the report says the review wasn't independent.
 
+![Demo: opening the evidence for an API check and a "Found in review" bug, ticking a check only a person can judge, marking a problem with a note, and pressing Done](docs/demo.gif)
+
 ## Example report
 
 ```markdown
