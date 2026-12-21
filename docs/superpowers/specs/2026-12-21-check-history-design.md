@@ -191,8 +191,12 @@ runs for them:
    host's call failed).
 3. Saved runs are matched by branch name. When a branch has several saved
    runs, all of them are used: for each check id, the newest result wins.
-4. Saved runs created before `<ref>`'s commit date are skipped, so an old run
-   from a reused branch name (`fix-typo`, `deps`) doesn't come in.
+4. A saved run whose commit is already in `<ref>` (an ancestor of it) is
+   skipped, so an old run from a reused branch name (`fix-typo`, `deps`)
+   doesn't come in. A PR verified before `<ref>` but merged after it still
+   comes in. Only when the run's commit no longer exists locally (a deleted,
+   squash-merged branch) does the date decide: runs created before `<ref>`'s
+   commit date are skipped.
 5. **Release runs are never used as a source**, only PR runs (a run without
    `since`). A release run's own re-checks don't feed a later release in v1.
    Running `init --since` again on a newer HEAD starts again from the PR runs.
@@ -382,7 +386,9 @@ Calls made while writing this up (the owner can overrule):
   every carried item is run again.
 - A carried `covered` stays `covered` and never counts as passed.
 - Release runs are never a source for later release runs in v1.
-- Saved runs older than the `--since` ref's commit date are skipped.
+- Saved runs whose commit is already in the `--since` ref are skipped; the
+  date decides only when the commit is gone. (Changed after the final review:
+  a date-only rule dropped PRs verified before the release cut.)
 - PR runs keep the 5-to-12 cap.
 - PRs are found by listing merged PRs and matching their merge commits, on
   both hosts, rather than asking per commit.
