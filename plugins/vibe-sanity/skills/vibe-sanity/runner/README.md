@@ -11,7 +11,7 @@ of app:
   Playwright (Chromium by default; `"browser": "webkit"` or `"firefox"`), so it
   has its own profile: no cookies or logins from your own browser. Headless
   unless `--headed` or `"headed": true`. `"viewport": {"width", "height"}`.
-- **Keeping the browser off your screen:** `--display other` (or `"display":
+- **Keeping the browser off your screen (macOS):** `--display other` (or `"display":
   "other"`) opens the Chromium window, headed, on the first screen that is not
   the main one; `--display <name>` picks a screen by (part of) its name, and
   `--window-position x,y` places it exactly (top left of the main screen is
@@ -30,11 +30,19 @@ window list go through the driver. In a browser, windows are tabs: the first is
 the label or the tab's address. `goto: "path"` loads a page (relative to the
 one showing) in either kind of app.
 
-Packages install on first use (`npm ci` here, then the Playwright browser the
-spec asks for), so the first run takes a minute longer.
+Packages install on first use (`npm ci` in `~/.cache/vibe-sanity/runner-<lock
+hash>/`, or `$VIBE_SANITY_CACHE`, never in the plugin's own folder; then the
+Playwright browser the spec asks for), so the first run takes a minute longer.
+A clone with its own `runner/node_modules` uses those instead.
 
-Output, by default in `~/test-recordings/<spec name>_<time>/`: `<test>.gif`,
-`<test>.mp4` and `results.json`. The exit code is 1 if any test failed.
+Needs **ffmpeg** on PATH to encode the recordings; without it the runner stops
+before starting, rather than passing tests with no recording.
+
+Output: `<test>.gif`, `<test>.mp4` and `results.json`. In a vibe-sanity run,
+pass `--out <run>/evidence/runner` and then `cli.ts import <run>
+<run>/evidence/runner/results.json`. Without `--out` it goes to
+`~/test-recordings/<spec name>_<time>/`. The exit code is 1 if any test failed,
+2 for a bad spec or a missing ffmpeg.
 
 ## Adding the bridge to a Tauri app
 

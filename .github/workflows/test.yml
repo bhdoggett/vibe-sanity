@@ -1,0 +1,29 @@
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        # 22.18 is the oldest Node that runs .ts files without a flag.
+        node: ["22.18", "22", "latest"]
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - run: node --version
+      # The page, the commands and their tests have no dependencies.
+      - run: node --test plugins/vibe-sanity/skills/vibe-sanity/page/
+      - name: Runner script parses
+        run: node --check plugins/vibe-sanity/skills/vibe-sanity/runner/run.mjs
