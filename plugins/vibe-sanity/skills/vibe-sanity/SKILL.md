@@ -1,0 +1,137 @@
+---
+name: vibe-sanity
+description: Verify a finished change before it merges. A fresh-context reviewer writes a risk-ranked checklist of what could be broken, a separate verifier runs it and records evidence (HTTP exchanges, command output, recordings of web and Tauri apps), and the person ticks the rest on a local page. The tool rejects any pass or fail without evidence and reports what was not checked. Use when the work on a PR or branch is done and the user asks for a sanity check, manual tests, a test plan, "what should I test", or to verify or prove the change works before merging.
+---
+
+# Vibe sanity
+
+The last step before a PR merges. The work is done; now prove it works, and
+say plainly what nobody checked.
+
+Three roles, never the same context for the first two and the implementer:
+
+1. **Reviewer** (fresh context) reads the change and writes the checklist,
+   ranked by risk, as an adversarial review.
+2. **Verifier** (fresh context) runs the checklist and records evidence.
+3. **Person** ticks what only a person can judge, on a local page, and
+   presses Done.
+
+You are the **implementer**: you did the work, so you neither write nor grade
+the checklist. You start the other two, fix what they find, and hand over the
+report.
+
+Paths below are relative to this skill's folder (the folder holding this
+file); call it `$SKILL`. Every command is plain Node 22.18 or later, which
+runs `.ts` directly; nothing to install for the page and the commands. The
+app runner installs its own packages on first use and needs **ffmpeg** for
+recordings.
+
+`$CLI` below means `node $SKILL/page/cli.ts`.
+
+**Personal setup:** if `~/.config/vibe-sanity/local.md` exists, read it first.
+It holds this machine's own notes (a spare screen for test windows, a
+recording hook) and wins over the defaults here.
+
+## 1. Prepare (implementer)
+
+1. Commit the work, or know that you haven't: a run records the commit and
+   whether the tree was dirty, and the report says so.
+2. Start the run in the repo: `$CLI init --title "<PR title>"`. It prints the
+   run folder, `.vibe-sanity/runs/<branch>-<sha>/`, which ignores itself in git.
+3. Write the **how to run** note into `run.json`'s `how_to_run`: how to start
+   the app or server (the exact command), the URL, test accounts and seed
+   data, flags. The verifier gets this note and nothing else from you.
+
+## 2. Review (reviewer sub-agent)
+
+Start a sub-agent with fresh context. Give it **only**: the path of
+`$SKILL/roles/reviewer.md` to read and follow, the run folder, the diff
+(`git diff <base>...HEAD`, plus uncommitted changes if any), the PR
+description and the linked issue. **Not** your conversation, your plan or
+your opinion of what is risky: the point is that it doesn't share your blind
+spots.
+
+It writes `sections`, `not_covered` and any "Found in review" items into
+`run.json`. Check that `$CLI validate <run>` passes; if not, send the
+problems back to the reviewer.
+
+## 3. Verify (verifier sub-agent)
+
+Start a second sub-agent with fresh context. Give it: the path of
+`$SKILL/roles/verifier.md`, the run folder, and nothing else (the how-to-run
+note is in `run.json`). It runs each item, records evidence with the
+commands there, and sets statuses. It can't change the checklist and can't
+fix code, but can add "Found while verifying" items.
+
+## 4. Fix and recheck
+
+For each `fail`: fix it (or, if the check itself is wrong, say so to the
+person; don't edit the item). Commit, then send the verifier back with the
+ids of the affected items only. Increase `rounds` in `run.json` each time.
+Two rounds is the usual limit: after that, leave failures as `fail`; the
+report shows them.
+
+## 5. The person (serve)
+
+Serve the page in the background, output to a log. It exits when the person
+presses Done (or after `--timeout-hours`, default 12):
+
+```bash
+$CLI serve <run> --agent <your name> > <log> 2>&1
+```
+
+It refuses an invalid run and lists every problem. It logs
+`Serving … at http://127.0.0.1:<port>/`; give the person that URL and a
+one-line tally (N failed, M need a person, K passed). Their ticks, problems
+and notes save to `page-state.json` as they go, and `report.md` is rewritten
+on every change. A person's tick counts as evidence in the report; marks the
+page filled in from the verifier's statuses don't.
+
+## 6. Report
+
+`$CLI report <run>` validates the run and writes `report.md`: failed first,
+then what needs a person, what passed (with the evidence kind), **Not
+covered**, and skipped. Counts come from the data, and evidence taken on an
+older commit or with uncommitted changes is marked. Give the person the
+report: failures first, each with its note.
+
+To put it on the PR (only when asked): `$CLI share <run>` posts one comment
+through `gh` and updates the same comment on later shares. `--dry-run`
+prints it instead. Recordings stay local unless `--upload-evidence` (never
+for a fork's PR; a public repo also needs `--public`): they go to a
+`vibe-sanity-evidence` branch through the API, without touching the
+checkout.
+
+## Agents without sub-agents
+
+If you can't start a sub-agent, run the roles as separate steps: finish
+your work, clear or compact your context if you can, then read
+`roles/reviewer.md` and act only as the reviewer, then `roles/verifier.md`
+and act only as the verifier. Set `roles.separate` to `false` in `run.json`:
+the page and the report then say "Roles run in one context", so a reader
+knows the review was not independent.
+
+## Commands
+
+```
+$CLI init     [--title <text>]                        start a run; prints its folder
+$CLI validate <run>                                   every problem with run.json
+$CLI set      <run> <item> <status> [--note <text>]   refused without the evidence the status needs
+$CLI add      <run> --section <heading> --id <id> --text <text>   a "Found while verifying" item
+$CLI run      <run> --item <id> [--kind test] -- <command...>   run it, keep the output as evidence
+$CLI attach   <run> --item <id> --kind <kind> --summary <text> (--path <file> | --text <text>)
+$CLI import   <run> <runner results.json>             recordings and statuses from the runner
+$CLI serve    <run> [--agent <name>] [--no-open]
+$CLI report   <run>
+$CLI render   <run> [--output <html>]                 a static page, no saving back
+$CLI share    <run> [--dry-run] [--upload-evidence [--public]] [--pr <n>]
+```
+
+Statuses: `pass` (seen working), `fail` (seen broken, or found broken in
+review), `covered` (automated tests only), `blocked` (couldn't run: say
+why), `needs_human` (only a person can judge: say why), `skip` (not run on
+purpose: say why). An item with no status was not run.
+
+A plain markdown checklist still works for a quick list without a run:
+`$CLI serve <checklist.md> [--results <json>]` (see `roles/reviewer.md` for
+how to write the items).

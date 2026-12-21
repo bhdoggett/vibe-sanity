@@ -1,7 +1,7 @@
 # Checklist test runner
 
 Runs checklist tests in a real app and records each as a GIF and an MP4, then
-writes a results file for the sanity-check page. One spec format, two kinds
+writes a results file for the vibe-sanity page. One spec format, two kinds
 of app:
 
 - **Tauri app:** through `tauri-plugin-mcp-bridge` (hypothesi, 0.13.x),
@@ -11,14 +11,14 @@ of app:
   Playwright (Chromium by default; `"browser": "webkit"` or `"firefox"`), so it
   has its own profile: no cookies or logins from your own browser. Headless
   unless `--headed` or `"headed": true`. `"viewport": {"width", "height"}`.
-- **Keeping the browser off your screen:** `--display other` (or `"display":
+- **Keeping the browser off your screen (macOS):** `--display other` (or `"display":
   "other"`) opens the Chromium window, headed, on the first screen that is not
   the main one; `--display <name>` picks a screen by (part of) its name, and
   `--window-position x,y` places it exactly (top left of the main screen is
   0,0).
 
 ```
-node run.mjs <spec.json> [--out <dir>] [--only a,b] [--port 9223] [--url <web app>] [--headed] [--results <file>]
+node run.mjs <spec.json> [--out <dir>] [--only a,b] [--port 9223] [--url <web app>] [--headed] [--no-lock] [--results <file>]
 node merge-results.mjs <checklist.md> <out.json> <unit-results.json> <app-results.json>
 node setup.ts <repo> [--upgrade-tauri] [--check]   # once per Tauri repo
 ```
@@ -30,11 +30,19 @@ window list go through the driver. In a browser, windows are tabs: the first is
 the label or the tab's address. `goto: "path"` loads a page (relative to the
 one showing) in either kind of app.
 
-Packages install on first use (`npm ci` here, then the Playwright browser the
-spec asks for), so the first run takes a minute longer.
+Packages install on first use (`npm ci` in `~/.cache/vibe-sanity/runner-<lock
+hash>/`, or `$VIBE_SANITY_CACHE`, never in the plugin's own folder; then the
+Playwright browser the spec asks for), so the first run takes a minute longer.
+A clone with its own `runner/node_modules` uses those instead.
 
-Output, by default in `~/test-recordings/<spec name>_<time>/`: `<test>.gif`,
-`<test>.mp4` and `results.json`. The exit code is 1 if any test failed.
+Needs **ffmpeg** on PATH to encode the recordings; without it the runner stops
+before starting, rather than passing tests with no recording.
+
+Output: `<test>.gif`, `<test>.mp4` and `results.json`. In a vibe-sanity run,
+pass `--out <run>/evidence/runner` and then `cli.ts import <run>
+<run>/evidence/runner/results.json`. Without `--out` it goes to
+`~/test-recordings/<spec name>_<time>/`. The exit code is 1 if any test failed,
+2 for a bad spec or a missing ffmpeg.
 
 ## Adding the bridge to a Tauri app
 
@@ -134,6 +142,7 @@ top.
 | `newWindow: true` or `"text"` | wait for a window that was not there when the test started (with text: whose label holds it, e.g. `"gear"`, `"routing"`), and act in it |
 | `window: "main"` or `{match: "routing"}` | act in that window: main, an exact label, or the one window whose label holds the text |
 | `windows: true` | log the window labels |
+| `goto: "path"` | load a page, relative to the one showing (works in `setup` and `beforeEach` too) |
 | `pause: ms` | wait |
 
 ### Evidence the runner adds
@@ -155,6 +164,24 @@ top.
   runner's own searches and expects skip. Nothing animates by itself (WebKit
   pauses animations in a window that is off screen); the runner moves each mark
   a step at a time.
+
+## While it runs
+
+- **A heads-up bar** at the top of the window says which test (3 of 8), which
+  step (2/4) and what it is doing, with a progress line. It moves to the
+  bottom when the target is near the top. Everything but the target dims, and
+  each test ends with a pass or fail card in the middle (`"resultHold"` ms,
+  default 900, so the recording catches it).
+- **Your input is paused** while the window is on your screen (a Tauri app,
+  or a browser with `--headed`, `--display` or `--window-position`): clicks,
+  keys, scrolling and typing you do in the window are dropped, so a stray
+  click can't spoil a test. The runner's own actions are page script and
+  still go through. The window's close, minimise and move buttons still work.
+- **"Agent is testing — click here to take over"**, in a corner, gives the
+  window back: the runner stops after the current step, marks that test
+  `skip` ("the person took over") and the tests after it too, and writes
+  the results. `--no-lock` (or `"lock": false`) leaves your input alone.
+- A headless run has no lock and no corner: nobody can touch its window.
 
 ## Writing a spec: lessons
 

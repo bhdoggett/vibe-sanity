@@ -1,0 +1,5 @@
+{
+  "name": "vibe-sanity",
+  "version": "2.1.1",
+  "description": "The last step before a PR merges: a fresh-context reviewer writes a risk-ranked checklist, a separate verifier runs it and records evidence (HTTP, command output, recordings of web and Tauri apps), the person ticks the rest on a local page, and the report lists failures, what needs a person, and what wasn't covered. Statuses without evidence are refused."
+}

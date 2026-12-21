@@ -208,6 +208,9 @@ li.folded > ul { display: none; }
 label { display: flex; gap: 10px; align-items: flex-start; flex: 1; cursor: pointer; min-width: 0; }
 label span { padding-top: 1px; overflow-wrap: anywhere; }
 .steps { color: var(--muted); font-size: 12px; margin-left: 8px; white-space: nowrap; }
+/* A run's steps: how to do the check, not checks of their own. */
+ol.how { margin: -2px 0 8px 56px; padding-left: 18px; font-size: 13px; color: var(--muted); }
+ol.how li { margin: 2px 0; }
 
 /* A round box: empty, a tick, a bang for a problem, a dash for skipped. */
 input[type=checkbox] {
@@ -278,6 +281,8 @@ textarea.note {
 .agent-fail { --tone: var(--problem); }
 .agent-skip { --tone: var(--muted); }
 .agent-covered { --tone: var(--covered); }
+.agent-needs_human { --tone: var(--covered); }
+.agent-blocked { --tone: var(--skipped); }
 .agent details { display: inline-block; margin: 0 0 0 8px; vertical-align: top; }
 .agent details[open] { display: block; margin: 6px 0 0; }
 .agent summary { cursor: pointer; color: var(--covered); font-size: 12px; list-style: none; }

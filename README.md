@@ -1,51 +1,171 @@
-# sanity-check
+# vibe-sanity
 
-A skill for coding agents: turn a manual test checklist into a clickable page.
+Coding agents say "tested" when the work is partly tested, or not at all, and
+a reviewer can't tell which parts were checked, how, or what was skipped.
+vibe-sanity is the last step before a PR merges: it makes the agent prove each
+check with evidence, and says plainly what nobody checked.
 
-![A sanity-check page: a progress strip with one block per test, and sections of tests, some already passed by the agent with evidence attached](docs/screenshot.png)
+![A vibe-sanity page: a progress strip with one block per check, failed and passed checks with their evidence, checks that need a person, and the list of what was not covered](docs/screenshot.png)
 
-- The agent writes the checklist (most important tests first), runs what it
-  can, and attaches evidence: the HTTP request and response for backend
-  tests, a GIF or video with click marks for web and Tauri app tests.
-- You get a local page with checkboxes, problem / skip / note buttons and a
-  progress bar. Every tick and note saves to `<checklist>.results.md` as you
-  go, and **Done** hands your results back to the agent. "Copy results"
-  gives a markdown summary for a PR.
+## How it works
+
+1. **The work is done.** The implementing agent starts a run and writes a
+   short "how to run" note.
+2. **A reviewer** agent with fresh context (the diff, the PR description, the
+   issue, not the implementer's chat) writes a checklist as an adversarial
+   review, ranked by risk. The top 5 to 12 become checks, the rest are listed
+   as **Not covered**, and bugs it spots by reading the code go in as
+   **Found in review**, failed.
+3. **A verifier** agent runs each check like a manual tester: HTTP calls,
+   commands, recordings of the web or desktop app. It records evidence and
+   sets statuses, can't edit the list or fix code, and can add **Found while
+   verifying** items. The implementer fixes failures; the verifier rechecks.
+4. **You** open a local page, tick what only a person can judge, and press
+   **Done**. Your tick counts as evidence.
+5. **The report:** one page, readable in a minute. Failed first, then what
+   needs a person, what passed and with what evidence, what wasn't covered,
+   what was skipped.
+
+The tool enforces the rules, not the prompt: `pass` or `fail` without
+evidence is refused, a UI pass needs a recording, evidence files must sit in
+the run folder and match their sha256, and evidence from an older commit or
+with uncommitted changes is marked. Agents without sub-agents run the roles
+as separate steps, and the report says the review wasn't independent.
+
+![Demo: opening the evidence for an API check and a "Found in review" bug, ticking a check only a person can judge, marking a problem with a note, and pressing Done](docs/demo.gif)
+
+## Example report
+
+```markdown
+## Lock toggle — PR 12
+
+**2 failed · 1 need a person · 3 passed · 0 skipped** · 2 not covered · 2 decided by a person
+
+Run on `0eabaa1` (branch `feat/lock`). Reviewer and verifier ran as separate agents.
+
+### Failed (2)
+
+- **Found in review:** Unlocking a document with no owner does not crash the route
+  _verifier: fail; evidence: code_
+  TypeError: Cannot read properties of null (reading 'id')
+- Export of a locked doc to S3 still works
+  _person: problem; verifier: blocked_
+  no S3 credentials in this environment
+  > Person: export button greyed out
+
+### Needs a person (1)
+
+- Lock reducer handles unlock
+  _covered by automated tests only; evidence: test_
+
+### Passed (3)
+
+- `POST /document/lock` with `locked:false` returns 200 and reading the doc back shows `locked: false`
+  _pass; evidence: command_
+- Turning the lock toggle off in the editor keeps it off after a reload
+  _pass; evidence: recording_
+- Lock toggle fits on a 390px phone screen without wrapping
+  _person: checked; verifier: needs a person_
+
+### Not covered (lower risk) (2)
+
+- Lock icon tooltip wording
+- Keyboard shortcut for lock (unchanged code path)
+
+### Skipped (0)
+
+_None._
+```
+
+## What it can test
+
+- **HTTP backends:** requests and responses, read back, captured as command
+  output.
+- **Web apps:** through Playwright, in its own headless Chromium with a fresh
+  profile (no logins from your browser). The verifier starts the dev server
+  itself. Each check is recorded as a GIF and MP4 with the clicks marked.
+- **Tauri desktop apps:** through a debug-only bridge that `runner/setup.ts`
+  adds to the app on its own branch (it edits Cargo.toml, the Rust entry and
+  package.json; nothing ships in a release build).
+- **Anything with a command:** test suites, CLIs, scripts, through
+  `cli.ts run -- <command>`.
+- **Not yet:** Electron, native desktop and mobile apps. Those checks end up
+  as `needs_human` or `blocked`, and the report says so.
 
 ## Install
+
+Needs **Node 22.18 or later** and, for recordings, **ffmpeg**
+(`brew install ffmpeg`, `sudo apt install ffmpeg`, `winget install ffmpeg`).
+The page and the commands have no dependencies. The app runner installs
+Playwright and a browser into `~/.cache/vibe-sanity` on its first run
+(`VIBE_SANITY_CACHE` moves it).
 
 Claude Code:
 
 ```
-/plugin marketplace add bhdoggett/sanity-check
-/plugin install sanity-check@sanity-check
+/plugin marketplace add bhdoggett/vibe-sanity
+/plugin install vibe-sanity@vibe-sanity
 ```
 
-Then ask for "a sanity check for this PR", or `/sanity-check`.
+Then, when a PR's work is done, ask for "a sanity check before merging", or
+run `/vibe-sanity:vibe-sanity`.
 
 Other agents (Codex, Cursor, Gemini CLI, …): clone the repo and point the
-agent at `plugins/sanity-check/skills/sanity-check/SKILL.md`, or copy that
-folder into wherever your agent loads skills from. `AGENTS.md` says the same
+agent at `plugins/vibe-sanity/skills/vibe-sanity/SKILL.md`, or copy that
+folder to wherever your agent loads skills from. `AGENTS.md` says the same
 to an agent working in this repo.
 
-Needs Node 22.18 or later. The page has no dependencies. The app runner
-(`runner/`) installs Playwright on its first run.
+## Where runs live
+
+`.vibe-sanity/runs/<branch>-<sha>/` in your repo: `run.json` (the single
+source of truth, with a `schema_version`), `evidence/`, the person's
+`page-state.json` and `report.md`. The folder ignores itself in git. To put
+a report on the PR, `cli.ts share <run>` posts one comment through `gh` and
+updates it on later shares; recordings are uploaded only with
+`--upload-evidence`, never for a fork's PR, and from a public repo only with
+`--public` as well.
+
+## Trust limits and privacy
+
+- The tool checks that evidence exists, is the right kind, and hasn't changed
+  since it was recorded. It can't prove the evidence shows what the agent
+  says it shows. Separate roles, recordings with marked clicks and your own
+  ticks make faking harder, not impossible.
+- Command output, HTTP evidence and notes are scanned for common secrets
+  (auth headers, cookies, tokens, keys, passwords) and redacted before they
+  are saved. Recordings and screenshots can't be redacted: use test accounts
+  and test data.
+- The local page's server listens on 127.0.0.1 only, and refuses requests
+  from other websites (it checks Host and Origin).
+
+## Related tools
+
+- [ProofShot](https://github.com/AmElmo/proofshot) records an agent's browser
+  session and posts the proof to the PR. vibe-sanity overlaps on recordings
+  and PR comments, and adds the independent reviewer, the enforced evidence
+  rules, and the list of what wasn't checked.
 
 ## Personal setup
 
-Machine-specific notes (a spare screen for test windows, a recording hook,
-where files go) go in `~/.config/sanity-check/local.md`, outside the repo.
-The skill reads it first when it exists.
+Machine-specific notes (a spare screen for test windows, a recording hook)
+go in `~/.config/vibe-sanity/local.md`, outside the repo. The skill reads it
+first when it exists.
 
 ## Developing
 
-Edits in a clone are live if you add the clone as the marketplace:
+To try a clone, add it as the marketplace and install from it:
 
 ```
-/plugin marketplace add ~/code/sanity-check
+/plugin marketplace add ~/code/vibe-sanity
+/plugin install vibe-sanity@vibe-sanity
 ```
 
-Tests: `node --test plugins/sanity-check/skills/sanity-check/page/`.
+Installing copies the plugin into Claude Code's plugin cache, so after an edit
+run `/plugin marketplace update vibe-sanity` and reinstall (or bump the
+version in `plugin.json`) to pick it up.
+
+Tests: `node --test 'plugins/vibe-sanity/skills/vibe-sanity/*/*.test.ts'`.
+Design: [docs/design.md](docs/design.md).
 
 ## License
 

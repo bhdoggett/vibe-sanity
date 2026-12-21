@@ -1,5 +1,5 @@
 /**
- * sanity-check — turn a markdown manual-test checklist into one
+ * vibe-sanity — turn a markdown manual-test checklist into one
  * self-contained HTML page with checkboxes, so a human can tick tests off in
  * a browser while they work through them.
  *
@@ -40,7 +40,7 @@
 import { readFileSync } from "node:fs";
 
 export interface AgentResult {
-  status: "pass" | "fail" | "skip" | "covered";
+  status: "pass" | "fail" | "skip" | "covered" | "blocked" | "needs_human";
   note: string;
   evidence?: string;
   gif?: string;
@@ -50,6 +50,13 @@ export interface AgentResult {
 export interface Item {
   text: string;
   children: Item[];
+  /**
+   * How to do the check, shown as a numbered list under it: no checkboxes
+   * and no blocks in the progress bar, since the check's one status covers
+   * them. A run's steps come here; a markdown checklist's nested bullets are
+   * children, each its own checkbox.
+   */
+  steps?: string[];
   agent?: AgentResult;
 }
 
@@ -159,15 +166,15 @@ export function itemIndex(list: Checklist): IndexedItem[] {
 }
 
 /** What the page saves per test id. */
-export type PageState = Record<string, { done?: boolean; skipped?: boolean; problem?: boolean; note?: string }>;
+export type PageState = Record<string, { done?: boolean; skipped?: boolean; problem?: boolean; note?: string; seeded?: boolean }>;
 
 /** The page's saved state, or null when it is not one. */
 export function parsePageState(raw: unknown): PageState | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   for (const v of Object.values(raw)) {
     if (!v || typeof v !== "object") return null;
-    const { done, skipped, problem, note } = v as Record<string, unknown>;
-    if ([done, skipped, problem].some((b) => b !== undefined && typeof b !== "boolean")) return null;
+    const { done, skipped, problem, note, seeded } = v as Record<string, unknown>;
+    if ([done, skipped, problem, seeded].some((b) => b !== undefined && typeof b !== "boolean")) return null;
     if (note !== undefined && typeof note !== "string") return null;
   }
   return raw as PageState;
@@ -259,7 +266,7 @@ export interface ResultEntry {
   video?: string;
 }
 
-const STATUSES = ["pass", "fail", "skip", "covered"];
+const STATUSES = ["pass", "fail", "skip", "covered", "blocked", "needs_human"];
 
 /** A results file's entries, checked; a bad entry throws with its position. */
 export function parseResults(raw: unknown): ResultEntry[] {
@@ -329,6 +336,8 @@ interface RenderContext {
   media: MediaUrl;
   /** Who ran the tests, as the badges and the Done button name them. */
   agent: string;
+  /** Whether the server can put a file on the clipboard (macOS only). */
+  copyFiles: boolean;
 }
 
 function renderAgent(result: AgentResult, ctx: RenderContext): string {
@@ -344,7 +353,7 @@ function renderAgent(result: AgentResult, ctx: RenderContext): string {
   // on the clipboard, since a browser can only copy text and PNG images.
   const link = (path: string) => {
     const url = escapeHtml(media(path));
-    const copy = url.startsWith("/media/")
+    const copy = ctx.copyFiles && url.startsWith("/media/")
       ? ` <button type="button" class="copy-media" data-src="${url}">copy</button>`
       : "";
     return `<a href="${url}" target="_blank">${escapeHtml(path)}</a>${copy}`;
@@ -360,7 +369,11 @@ function renderAgent(result: AgentResult, ctx: RenderContext): string {
       escapeHtml(media(result.gif))
     }" alt="Recording of this test"><div class="media-link">${link(result.gif)}</div></details>`
     : "";
-  const badge = result.status === "covered" ? "Covered by tests" : `${escapeHtml(ctx.agent)}: ${result.status}`;
+  const badge = result.status === "covered"
+    ? "Covered by tests"
+    : result.status === "needs_human"
+    ? "Needs a person"
+    : `${escapeHtml(ctx.agent)}: ${result.status}`;
   return `<div class="agent agent-${result.status}"><span class="badge">${badge}</span> ${
     escapeHtml(result.note)
   }${evidence}${recording}</div>`;
@@ -400,6 +413,7 @@ function renderItems(items: Item[], prefix: string, ctx: RenderContext): string 
     </div>
   </div>
   ${a ? renderAgent(a, ctx) : ""}
+  ${item.steps?.length ? `<ol class="how">${item.steps.map((s) => `<li>${inline(s)}</li>`).join("")}</ol>` : ""}
   <textarea class="note" placeholder="What you saw: ids, steps, anything odd" hidden></textarea>
   ${renderItems(item.children, id, ctx)}
 </li>`;
@@ -413,10 +427,14 @@ function renderItems(items: Item[], prefix: string, ctx: RenderContext): string 
  */
 export function renderHtml(
   list: Checklist,
-  opts: { served?: boolean; media?: MediaUrl; agent?: string } = {},
+  opts: { served?: boolean; media?: MediaUrl; agent?: string; copyFiles?: boolean } = {},
 ): string {
   const served = !!opts.served;
-  const ctx: RenderContext = { media: opts.media ?? fileUrl, agent: opts.agent || "Claude" };
+  const ctx: RenderContext = {
+    media: opts.media ?? fileUrl,
+    agent: opts.agent || "Claude",
+    copyFiles: opts.copyFiles ?? process.platform === "darwin",
+  };
   const intro = list.intro.map((p) => `<p>${inline(p)}</p>`).join("\n");
   const sections = list.sections.map((s, i) =>
     `<section data-heading="${escapeHtml(s.heading)}" data-index="${i}">
@@ -470,7 +488,7 @@ ${sections}
 </main>
 <script>
 (async () => {
-  const KEY = 'sanity-check:' + ${JSON.stringify(list.title)};
+  const KEY = 'vibe-sanity:' + ${JSON.stringify(list.title)};
   const SERVED = ${served ? "true" : "false"};
   const AGENT = ${JSON.stringify(ctx.agent)};
   const state = JSON.parse(localStorage.getItem(KEY) || '{}');
@@ -625,7 +643,7 @@ ${sections}
       seg.className = li.classList.contains('problem') ? 'problem'
         : li.classList.contains('done') ? 'done'
         : li.classList.contains('skipped') ? 'skipped'
-        : li.dataset.agent === 'covered' ? 'covered' : '';
+        : ['covered', 'needs_human', 'blocked'].includes(li.dataset.agent) ? 'covered' : '';
     }
     const open = items.length - done - problems - skipped;
     document.getElementById('summary').innerHTML = [[done, 'done'], [problems, 'problems'], [skipped, 'skipped'], [open, 'to go']]
@@ -641,10 +659,12 @@ ${sections}
     const problem = li.querySelector(':scope > .row .problem-toggle');
     // The agent's pass ticks the box and its skip marks it skipped, until
     // you change it yourself.
-    if (!state[id] && li.dataset.agent === 'pass') state[id] = { done: true };
-    if (!state[id] && li.dataset.agent === 'skip') state[id] = { skipped: true };
+    // "seeded" marks a state the page filled in, not the person: the report
+    // credits only what the person set themselves.
+    if (!state[id] && li.dataset.agent === 'pass') state[id] = { done: true, seeded: true };
+    if (!state[id] && li.dataset.agent === 'skip') state[id] = { skipped: true, seeded: true };
     // The agent's fail starts as a problem, for the person to confirm or clear.
-    if (!state[id] && li.dataset.agent === 'fail') state[id] = { problem: true };
+    if (!state[id] && li.dataset.agent === 'fail') state[id] = { problem: true, seeded: true };
     const saved = state[id] || {};
     box.checked = !!saved.done;
     note.value = saved.note || '';
@@ -652,7 +672,7 @@ ${sections}
     toggle.classList.toggle('has-note', !!note.value);
     // Done, problem and skipped are one choice: setting one clears the others.
     const mark = (kind, on) => {
-      state[id] = { ...state[id], done: false, skipped: false, problem: false, [kind]: on };
+      state[id] = { ...state[id], done: false, skipped: false, problem: false, seeded: false, [kind]: on };
       box.checked = !!state[id].done;
       save(); refresh();
     };

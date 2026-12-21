@@ -1,5 +1,0 @@
-{
-  "name": "sanity-check",
-  "version": "1.0.0",
-  "description": "Turn a manual test checklist into a clickable page; tests the agent ran show pass/fail with HTTP evidence or a recording, and the person's ticks and notes save back for the agent to read."
-}

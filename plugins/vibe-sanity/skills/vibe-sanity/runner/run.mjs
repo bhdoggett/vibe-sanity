@@ -1,20 +1,22 @@
 #!/usr/bin/env node
 // Runs checklist tests against a running Tauri app (through
 // tauri-plugin-mcp-bridge) or a web app (through Playwright), recording each
-// test as a GIF and an MP4, and writes a results file the sanity-check page
+// test as a GIF and an MP4, and writes a results file the vibe-sanity page
 // reads.
 //
-//   node run.mjs <spec.json> [--out <dir>] [--only <name>[,<name>]] [--port 9223] [--url <web app>] [--headed]
+//   node run.mjs <spec.json> [--out <dir>] [--only <name>[,<name>]] [--port 9223] [--url <web app>] [--headed] [--no-lock]
 //     [--display <screen name>|other] [--window-position <x,y>]
 //
 // A spec with "url" (or --url) drives a browser; without one, a Tauri app.
 // The spec format is in README.md beside this file.
 
-import { readFileSync, writeFileSync, mkdirSync, rmSync, existsSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdirSync, rmSync, existsSync, copyFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { dirname, join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { checkSpec, hudFor, lockGuardScript } from "./hud.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -31,6 +33,20 @@ if (!existsSync(specPath)) {
   process.exit(2);
 }
 const spec = JSON.parse(readFileSync(specPath, "utf8"));
+// A spec mistake should say what is wrong, not crash halfway through a run.
+const specProblems = checkSpec(spec);
+if (specProblems.length) {
+  console.error(`${specPath}:\n  - ${specProblems.join("\n  - ")}`);
+  process.exit(2);
+}
+
+// Recordings need ffmpeg. Without it a run would pass with no recording, and
+// a frontend pass without a recording is worth nothing, so stop before starting.
+if (spawnSync("ffmpeg", ["-version"]).status !== 0) {
+  console.error("ffmpeg is not installed or not on PATH. The runner needs it to encode recordings.\n" +
+    "  macOS: brew install ffmpeg    Debian/Ubuntu: sudo apt install ffmpeg    Windows: winget install ffmpeg");
+  process.exit(2);
+}
 const port = Number(flag("port", spec.port ?? 9223));
 const webUrl = flag("url", spec.url);
 const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
@@ -45,13 +61,28 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // ---------- the app: a driver per kind ----------
 /**
  * The runner's packages install on first use, so a checklist with no app
- * tests never pays for them.
+ * tests never pays for them. They go in a cache folder, not next to this
+ * file: an installed plugin's folder belongs to the agent's plugin manager,
+ * and is replaced on every update. The folder is named after the lockfile,
+ * so a changed lockfile installs afresh. VIBE_SANITY_CACHE moves it.
  */
+const lock = readFileSync(join(here, "package-lock.json"));
+const cacheRoot = process.env.VIBE_SANITY_CACHE ??
+  join(process.env.XDG_CACHE_HOME || join(homedir(), ".cache"), "vibe-sanity");
+// A clone used for development keeps its node_modules where it is.
+const deps = existsSync(join(here, "node_modules"))
+  ? here
+  : join(cacheRoot, `runner-${createHash("sha256").update(lock).digest("hex").slice(0, 12)}`);
 function ensureDeps() {
-  if (existsSync(join(here, "node_modules"))) return;
-  log("first run: installing the runner's packages (npm ci)");
-  const r = spawnSync("npm", ["ci", "--no-audit", "--no-fund"], { cwd: here, stdio: "inherit" });
-  if (r.status !== 0) throw new Error(`npm ci failed in ${here}`);
+  if (existsSync(join(deps, "node_modules"))) return;
+  log(`first run: installing the runner's packages (npm ci) in ${deps}`);
+  mkdirSync(deps, { recursive: true });
+  for (const f of ["package.json", "package-lock.json"]) copyFileSync(join(here, f), join(deps, f));
+  const r = spawnSync("npm", ["ci", "--no-audit", "--no-fund"], { cwd: deps, stdio: "inherit" });
+  if (r.status !== 0) {
+    rmSync(join(deps, "node_modules"), { recursive: true, force: true });
+    throw new Error(`npm ci failed in ${deps}`);
+  }
 }
 
 /** Launches the browser, downloading it once if Playwright has not yet. */
@@ -61,7 +92,7 @@ async function launch(browserType, options) {
   } catch (err) {
     if (!/Executable doesn't exist/.test(err.message)) throw err;
     log(`first run: downloading ${browserType.name()} for Playwright`);
-    const cli = join(here, "node_modules/playwright/cli.js");
+    const cli = join(deps, "node_modules/playwright/cli.js");
     const r = spawnSync(process.execPath, [cli, "install", browserType.name()], { stdio: "inherit" });
     if (r.status !== 0) throw err;
     return browserType.launch(options);
@@ -75,7 +106,7 @@ async function launch(browserType, options) {
 /** A Tauri app built with tauri-plugin-mcp-bridge, over its WebSocket. */
 async function tauriDriver() {
   ensureDeps();
-  const mod = (f) => import(join(here, "node_modules/@hypothesi/tauri-mcp-server/dist/driver", f));
+  const mod = (f) => import(join(deps, "node_modules/@hypothesi/tauri-mcp-server/dist/driver", f));
   const sm = await mod("session-manager.js");
   const wi = await mod("webview-interactions.js");
   const pc = await mod("plugin-commands.js");
@@ -129,6 +160,9 @@ function windowPosition() {
       out.push({ name: ObjC.unwrap(sc.localizedName), x: f.origin.x, y: f.origin.y, h: f.size.height });
     }
     JSON.stringify(out);`;
+  if (process.platform !== "darwin") {
+    throw new Error(`--display works on macOS only; use --window-position x,y instead`);
+  }
   const res = spawnSync("osascript", ["-l", "JavaScript", "-e", jxa], { encoding: "utf8" });
   const screens = res.status === 0 ? JSON.parse(res.stdout) : [];
   const main = screens[0];
@@ -142,23 +176,44 @@ function windowPosition() {
   return `${target.x},${main.h - (target.y + target.h)}`;
 }
 
+/**
+ * Whether the app's window is on a person's screen: a Tauri app always, a
+ * browser only when headed. Then the runner locks out their input while it
+ * drives the window (see LOCK), with a corner to take over.
+ */
+let onScreen = true;
+
 /** A web app in a browser Playwright starts. Tabs it opens are windows "page-2" and on. */
 async function webDriver(url) {
   ensureDeps();
-  const pw = await import(join(here, "node_modules/playwright/index.mjs"));
+  const pw = await import(join(deps, "node_modules/playwright/index.mjs"));
   const browserType = pw[spec.browser ?? "chromium"] ?? pw.chromium;
   // A window placed on a screen has to be shown, so a position means headed.
   const position = windowPosition();
   const viewport = spec.viewport ?? { width: 1280, height: 800 };
+  const headless = !(position || args.includes("--headed") || spec.headed);
+  onScreen = !headless;
+  const chromium = browserType === pw.chromium;
   const browser = await launch(browserType, {
-    headless: !(position || args.includes("--headed") || spec.headed),
-    // Only Chromium takes these switches.
-    args: position && browserType === pw.chromium ? [`--window-position=${position}`, `--window-size=${viewport.width},${viewport.height + 100}`] : [],
+    headless,
+    // Only Chromium takes these switches. The extra height is the tab strip
+    // and address bar, so the page itself gets about the viewport's size.
+    args: chromium && !headless
+      ? [...(position ? [`--window-position=${position}`] : []), `--window-size=${viewport.width},${viewport.height + 87}`]
+      : [],
   });
   if (position) {
     log(`browser window at ${position}`);
   }
-  const context = await browser.newContext({ viewport, deviceScaleFactor: spec.scale ?? 1 });
+  // A window on screen is not emulated: with a set viewport and scale,
+  // Chromium switches between the screen's scale (2x on Retina) and the set
+  // one around every screenshot, and the page visibly shrinks and grows six
+  // times a second. Its real size and scale are used instead.
+  const context = await browser.newContext(
+    headless ? { viewport, deviceScaleFactor: spec.scale ?? 1 }
+    : chromium ? { viewport: null }
+    : { viewport },
+  );
   const pages = new Map();
   let n = 1;
   context.on("page", (page) => {
@@ -201,15 +256,40 @@ const js = (script) => app.eval(script, windowId ?? "main");
 // first frame of its grow-in. Runs are not watched live, so animations and
 // transitions are cut to nothing unless the spec asks to keep them.
 const STILL = spec.animations ? "" : `if (!document.getElementById('__agent_still')) { const st = document.createElement('style'); st.id = '__agent_still'; st.textContent = '*, *::before, *::after { animation-duration: 0s !important; animation-delay: 0s !important; transition-duration: 0s !important; transition-delay: 0s !important; }'; document.head.appendChild(st); }`;
+// The lock: while a test runs, the person's own input to the window is
+// dropped, so a stray click or key can't spoil the test. The runner's clicks
+// and keys are page script (isTrusted false); a person's are trusted, so only
+// those are stopped. The window's own controls (close, minimise, move) belong
+// to the OS and still work. A press on the "Take over" corner ends the run.
+// --no-lock or "lock": false turns it off.
+const LOCK = onScreen && spec.lock !== false && !args.includes("--no-lock");
+const LOCK_GUARD = LOCK ? lockGuardScript() : "";
+
 const OVERLAY = `(() => {
   ${STILL}
+  ${LOCK_GUARD}
   // Both checked, so a page set up by an older runner gets the marks too.
   if (document.getElementById('__agent_caption') && window.__agentFx && document.getElementById('__agent_fx')) return true;
-  document.querySelectorAll('#__agent_caption, #__agent_fx, #__agent_dot').forEach((el) => el.remove());
-  const cap = document.createElement('div');
-  cap.id = '__agent_caption';
-  cap.style.cssText = 'position:fixed;left:12px;bottom:12px;z-index:2147483647;max-width:70vw;padding:6px 10px;border-radius:6px;background:rgba(17,24,39,.88);color:#fff;font:600 13px/1.35 -apple-system,sans-serif;pointer-events:none;box-shadow:0 2px 8px rgba(0,0,0,.35)';
-  document.body.appendChild(cap);
+  document.querySelectorAll('#__agent_caption, #__agent_fx, #__agent_dot, #__agent_hud').forEach((el) => el.remove());
+  // The heads-up bar: which test, which step, what it is doing, and (when
+  // the person's input is paused) the button that hands the window back. It
+  // sits at the bottom, where apps keep less, and moves to the top when the
+  // target is down there.
+  const hud = document.createElement('div');
+  hud.id = '__agent_hud';
+  hud.style.cssText = 'position:fixed;left:50%;bottom:10px;transform:translateX(-50%);z-index:2147483647;width:min(760px,calc(100vw - 24px));display:none;border-radius:10px;overflow:hidden;background:rgba(17,24,39,.94);color:#fff;font:13px/1.35 -apple-system,BlinkMacSystemFont,sans-serif;pointer-events:none;box-shadow:0 6px 24px rgba(0,0,0,.35)';
+  hud.innerHTML =
+    '<div style="display:flex;align-items:center;gap:8px;padding:8px 12px 4px">' +
+      '<span id="__agent_rec" style="width:9px;height:9px;border-radius:50%;background:#ef2d2d;box-shadow:0 0 0 3px rgba(239,45,45,.3);flex:none"></span>' +
+      '<b id="__agent_hud_test" style="font-size:12px;letter-spacing:.02em;color:#fca5a5;text-transform:uppercase;flex:none"></b>' +
+      '<span id="__agent_hud_title" style="font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1"></span>' +
+      // Takes no pointer events (the runner's hit tests must not see it); the
+      // lock's guard checks a trusted press against its box.
+      ${JSON.stringify(LOCK ? `<span id="__agent_take" style="flex:none;padding:4px 10px;border-radius:6px;background:#fff;color:#111827;font:700 12px/1.2 -apple-system,sans-serif;white-space:nowrap">Click here to take over</span>` : "")} +
+    '</div>' +
+    '<div id="__agent_caption" style="padding:0 12px 8px 29px;font-weight:600;color:#e5e7eb"></div>' +
+    '<div style="height:3px;background:rgba(255,255,255,.12)"><div id="__agent_hud_bar" style="height:3px;width:0;background:#ef2d2d"></div></div>';
+  document.body.appendChild(hud);
   // The pointer marks. Nothing here animates by itself: WebKit pauses
   // animations in a window that is not on screen, so the runner moves them a
   // step at a time and the recording sees each step.
@@ -218,6 +298,10 @@ const OVERLAY = `(() => {
   layer.id = '__agent_fx';
   layer.style.cssText = 'position:fixed;inset:0;z-index:2147483646;pointer-events:none';
   layer.innerHTML =
+    // A spotlight: everything but the target dims, so the eye goes there.
+    '<div id="__agent_spot" style="position:fixed;display:none;border-radius:8px;box-shadow:0 0 0 200vmax rgba(15,23,42,.38)"></div>' +
+    // The end of a test: a pass or fail card in the middle.
+    '<div id="__agent_card" style="position:fixed;left:50%;top:45%;transform:translate(-50%,-50%);display:none;padding:16px 22px;border-radius:14px;color:#fff;font:700 20px/1.3 -apple-system,sans-serif;max-width:min(640px,90vw);text-align:center;box-shadow:0 10px 40px rgba(0,0,0,.4)"></div>' +
     // The outline round what is about to be acted on, with what is done to it.
     '<div id="__agent_box" style="position:fixed;display:none;border:3px solid ' + RED + ';border-radius:6px;box-shadow:0 0 0 3px rgba(255,255,255,.85),0 0 18px rgba(239,45,45,.55);background:rgba(239,45,45,.08)"></div>' +
     // A drag's path, from where it started to where the pointer is.
@@ -234,6 +318,10 @@ const OVERLAY = `(() => {
   window.__agentFx = {
     cursor(x, y) { place($('__agent_cursor'), x, y); window.__agentAt = [x, y]; return true; },
     box(r, label) {
+      this.spot(r);
+      // Keep the bar off the target.
+      const h = $('__agent_hud'); const low = r.t + r.h > innerHeight - 130;
+      h.style.top = low ? '10px' : 'auto'; h.style.bottom = low ? 'auto' : '10px';
       const b = $('__agent_box');
       b.style.left = (r.l - 6) + 'px'; b.style.top = (r.t - 6) + 'px'; b.style.width = (r.w + 12) + 'px'; b.style.height = (r.h + 12) + 'px'; b.style.display = 'block';
       if (label) this.tag(r.l - 6, r.t - 30 < 4 ? r.t + r.h + 10 : r.t - 30, label);
@@ -242,12 +330,43 @@ const OVERLAY = `(() => {
     ring(x, y, label) { place($('__agent_ring'), x, y); if (label) this.tag(x + 26, y + 18, label); return true; },
     tag(x, y, label) { const t = $('__agent_tag'); t.textContent = label; place(t, Math.min(x, innerWidth - 12 - label.length * 7.5), Math.max(4, Math.min(y, innerHeight - 64))); return true; },
     trail(points) { const s = $('__agent_trail'); s.querySelector('polyline').setAttribute('points', points.map((p) => p.join(',')).join(' ')); s.style.display = points.length > 1 ? 'block' : 'none'; return true; },
-    clear() { for (const id of ['__agent_box', '__agent_ring', '__agent_tag', '__agent_trail']) $(id).style.display = 'none'; return true; },
+    // The spotlight is left on: hiding it between steps made the page flash.
+    clear() { for (const id of ['__agent_box', '__agent_ring', '__agent_tag', '__agent_trail', '__agent_card']) $(id).style.display = 'none'; return true; },
+    spot(r) {
+      const sp = $('__agent_spot');
+      if (!r) { sp.style.display = 'none'; window.__agentSpot = null; return true; }
+      sp.style.left = (r.l - 10) + 'px'; sp.style.top = (r.t - 10) + 'px'; sp.style.width = (r.w + 20) + 'px'; sp.style.height = (r.h + 20) + 'px'; sp.style.display = 'block';
+      window.__agentSpot = r;
+      return true;
+    },
+    hud(h) {
+      const el = $('__agent_hud');
+      // While the person's input is paused the bar stays, so the way to take
+      // over is always on screen.
+      if (!h && window.__agentLock) h = { test: '', title: 'Agent is working in this window', step: '', progress: 0 };
+      if (!h) { el.style.display = 'none'; return true; }
+      $('__agent_hud_test').textContent = h.test || '';
+      $('__agent_hud_title').textContent = h.title || '';
+      $('__agent_caption').textContent = h.step || '';
+      $('__agent_hud_bar').style.width = (h.progress || 0) * 100 + '%';
+      el.style.display = 'block';
+      return true;
+    },
+    card(ok, text) {
+      const c = $('__agent_card');
+      c.textContent = (ok ? '✓ ' : '✗ ') + text;
+      c.style.background = ok ? 'rgba(22,163,74,.95)' : 'rgba(220,38,38,.95)';
+      c.style.display = 'block';
+      $('__agent_spot').style.display = 'none';
+      return true;
+    },
+    unlock() { window.__agentLock = false; this.spot(null); const e = $('__agent_hud'); if (e) e.remove(); return true; },
   };
   return true;
 })()`;
-const caption = (text) =>
-  js(`(() => { ${OVERLAY}; const c = document.getElementById('__agent_caption'); c.textContent = ${JSON.stringify(text)}; c.style.display = ${JSON.stringify(text ? "block" : "none")}; return true; })()`);
+// Where the run is, for the heads-up bar: set by the test loop and runList.
+const where = { test: 0, tests: 0, title: "", step: 0, steps: 0 };
+const caption = (text) => js(`(() => { ${OVERLAY}; return window.__agentFx.hud(${JSON.stringify(hudFor(where, text))}); })()`);
 // Calls into the marks layer, setting it up first if a reload lost it.
 const fx = (call) => js(`(() => { ${OVERLAY}; return window.__agentFx.${call}; })()`);
 // The cursor glides from where it was to the point, so a viewer's eye
@@ -256,12 +375,16 @@ const fx = (call) => js(`(() => { ${OVERLAY}; return window.__agentFx.${call}; }
 async function showPointer(p, label) {
   const from = await js("window.__agentAt || null");
   const [x0, y0] = Array.isArray(from) ? from : [p.x - 140, p.y + 90];
-  const n = 5;
+  const n = 12;
+  // The spotlight slides with the cursor from the last target to this one.
+  const s0 = await js("window.__agentSpot || null").catch(() => null);
   await fx("clear()");
   for (let i = 1; i <= n; i++) {
     const e = 1 - (1 - i / n) ** 3; // ease out: fast, then settling on the target
-    await fx(`cursor(${x0 + (p.x - x0) * e}, ${y0 + (p.y - y0) * e})`);
-    await sleep(35);
+    const lerp = (a, b) => a + (b - a) * e;
+    const spot = p.rect && s0 ? `spot(${JSON.stringify({ l: lerp(s0.l, p.rect.l), t: lerp(s0.t, p.rect.t), w: lerp(s0.w, p.rect.w), h: lerp(s0.h, p.rect.h) })}) && window.__agentFx.` : "";
+    await fx(`${spot}cursor(${x0 + (p.x - x0) * e}, ${y0 + (p.y - y0) * e})`);
+    await sleep(16);
   }
   if (p.rect) await fx(`box(${JSON.stringify(p.rect)}, ${JSON.stringify(label)})`);
   else await fx(`tag(${p.x + 26}, ${p.y + 18}, ${JSON.stringify(label)})`);
@@ -459,6 +582,11 @@ async function runStep(s, record) {
     const p = await locate(target(s.click ?? s.doubleClick ?? s.rightClick ?? s.hover));
     const mods = s.modifiers ? Object.fromEntries(s.modifiers.map((m) => [m.toLowerCase(), true])) : {};
     const label = [...(s.modifiers ?? []), { click: "click", double: "double-click", context: "right-click", hover: "hover" }[kind]].join("+");
+    // A control that only shows on hover would be invisible in the
+    // recording: script events don't set :hover. Focusing it first shows it
+    // wherever the app also reveals on :focus-within, as a hover would; the
+    // click focuses it anyway. Buttons and links only, never a field.
+    if (record) await js(`(() => { const el = document.elementFromPoint(${p.x}, ${p.y}); const f = el && el.closest('button, a[href], summary, [role=button]'); if (f && f.focus) f.focus({ preventScroll: true }); return true; })()`).catch(() => {});
     if (record) await showPointer(p, label);
     if (kind === "click") {
       // Down and up as separate turns, a moment apart, as a hand makes them:
@@ -661,8 +789,15 @@ log(app.started);
 await caption("");
 
 const results = [];
+class TakenOver extends Error {}
+const takenOver = () =>
+  LOCK ? js("window.__agentTakeover === true || (() => { try { return localStorage.getItem('__agentTakeover') === '1'; } catch { return false; } })()").catch(() => false) : false;
+
 async function runList(steps, record, logLines) {
+  if (record) Object.assign(where, { step: 0, steps: steps.length });
   for (const [i, s] of steps.entries()) {
+    if (await takenOver()) throw new TakenOver("the person took over the window");
+    if (record) where.step = i + 1;
     const t = Date.now();
     try {
       const what = await runStep(s, record);
@@ -691,8 +826,17 @@ if (spec.setup?.length) {
   }
 }
 
+// A fresh run starts unlocked from any earlier take over.
+await js("(() => { try { localStorage.removeItem('__agentTakeover'); } catch {} return true; })()").catch(() => {});
+const chosen = spec.tests.filter((t) => !only || only.includes(t.name));
+let stopped = false;
 for (const test of spec.tests) {
   if (only && !only.includes(test.name)) continue;
+  if (stopped) {
+    if (test.match) results.push({ match: test.match, status: "skip", note: "Not run: the person took over the window during an earlier test." });
+    continue;
+  }
+  Object.assign(where, { test: chosen.indexOf(test) + 1, tests: chosen.length, title: test.title ?? test.name, step: 0, steps: 0 });
   // A test with no match is a helper, run for its recording, not a checklist item.
   log(`\n▶ ${test.name}`);
   const lines = [];
@@ -717,11 +861,15 @@ for (const test of spec.tests) {
   let error;
   try {
     await runList(test.steps, true, lines);
-    await caption(`✓ ${test.title ?? test.name}`);
+    await caption("passed");
+    await fx(`card(true, ${JSON.stringify(test.title ?? test.name)})`).catch(() => {});
   } catch (e) {
     error = e;
-    await caption(`✗ ${e.message}`.slice(0, 200));
+    await caption(`failed: ${e.message}`.slice(0, 200));
+    await fx(`card(false, ${JSON.stringify(`${test.title ?? test.name}: ${e.message}`.slice(0, 160))})`).catch(() => {});
   }
+  // Long enough for the card to be read in the recording.
+  await sleep(spec.resultHold ?? 900);
   const frames = await rec.stop();
   const prevWindow = windowId;
   windowId = spec.window;
@@ -731,17 +879,19 @@ for (const test of spec.tests) {
   await caption("");
   const media = encode(frames, join(outDir, test.name));
   if (media.error) lines.push(`(encoding: ${media.error.trim()})`);
-  const status = error ? "fail" : "pass";
+  const took = error instanceof TakenOver;
+  if (took) stopped = true;
+  const status = took ? "skip" : error ? "fail" : "pass";
   log(`  ${status}${error ? `: ${error.message}` : ""} — ${frames.length} frames${media.gif ? `, ${media.gif}` : ""}`);
   results.push({
     match: test.match,
     status,
     // "explain" is what the spec's author knows about this test either way,
     // such as a finding read from the code that the run alone cannot show.
-    note: [error ? `Failed: ${error.message}` : test.note ?? "Ran in the app through the MCP bridge; see the recording.", test.explain].filter(Boolean).join(" "),
+    note: took ? "Not finished: the person took over the window during this test." : [error ? `Failed: ${error.message}` : test.note ?? (webUrl ? "Ran in the browser through Playwright; see the recording." : "Ran in the app through the MCP bridge; see the recording."), test.explain].filter(Boolean).join(" "),
     evidence: lines.join("\n"),
-    ...(media.gif ? { gif: media.gif } : {}),
-    ...(media.mp4 ? { video: media.mp4 } : {}),
+    ...(media.gif && !took ? { gif: media.gif } : {}),
+    ...(media.mp4 && !took ? { video: media.mp4 } : {}),
   });
   try {
     if (test.after?.length) await runList(test.after, false, []);
@@ -750,6 +900,11 @@ for (const test of spec.tests) {
   }
 }
 
+// Hand every window back, and clear the bar.
+for (const label of await windowLabels().catch(() => ["main"])) {
+  await app.eval("(() => { window.__agentFx && window.__agentFx.clear(); window.__agentFx && window.__agentFx.unlock(); return true; })()", label).catch(() => {});
+}
+if (stopped) log("\nStopped: the person took over the window.");
 if (!spec.keepFrames) rmSync(join(outDir, ".frames"), { recursive: true, force: true });
 const resultsPath = flag("results", join(outDir, "results.json"));
 writeFileSync(resultsPath, JSON.stringify(results, null, 2));
