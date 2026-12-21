@@ -15,11 +15,12 @@ jobs:
       matrix:
         # 22.18 is the oldest Node that runs .ts files without a flag.
         node: ["22.18", "22", "latest"]
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+    # Linux only: hosted macOS runners often sit in a queue until the job
+    # times out. The tests are platform-neutral and run on macOS locally.
+    runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
           node-version: ${{ matrix.node }}
       - run: node --version
