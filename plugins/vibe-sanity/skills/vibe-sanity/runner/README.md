@@ -142,6 +142,7 @@ top.
 | `newWindow: true` or `"text"` | wait for a window that was not there when the test started (with text: whose label holds it, e.g. `"gear"`, `"routing"`), and act in it |
 | `window: "main"` or `{match: "routing"}` | act in that window: main, an exact label, or the one window whose label holds the text |
 | `windows: true` | log the window labels |
+| `goto: "path"` | load a page, relative to the one showing (works in `setup` and `beforeEach` too) |
 | `pause: ms` | wait |
 
 ### Evidence the runner adds

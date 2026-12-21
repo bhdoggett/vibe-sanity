@@ -241,3 +241,22 @@ test("share --dry-run posts nothing", () => {
   assert.match(r.out, /^<!-- vibe-sanity:report -->/);
   assert.equal(JSON.parse(readFileSync(gh.stateFile, "utf8")).comments.length, 0);
 });
+
+test("add puts a found-while-verifying item in a section, and never a plain review item", () => {
+  const { repo, dir } = setup();
+  const ok = cli(repo, {}, "add", dir, "--section", "core", "--id", "bad-json", "--surface", "api", "--text", "Invalid JSON returns 400");
+  assert.equal(ok.code, 0, ok.err);
+  const items = readRun(dir).sections[0].items;
+  assert.deepEqual(items.at(-1), { id: "bad-json", text: "Invalid JSON returns 400", origin: "found-while-verifying", surface: "api", evidence: [] });
+  assert.equal(cli(repo, {}, "add", dir, "--section", "Core", "--id", "bad-json", "--text", "again").code, 1, "ids stay unique");
+  assert.equal(cli(repo, {}, "add", dir, "--section", "Core", "--id", "x", "--text", "x", "--origin", "review").code, 1);
+  assert.equal(cli(repo, {}, "add", dir, "--section", "New", "--id", "y", "--text", "y").code, 0);
+  assert.equal(readRun(dir).sections[1].heading, "New");
+});
+
+test("cli with no command prints the help", () => {
+  const r = cli(tmpdir(), {});
+  assert.equal(r.code, 2);
+  assert.match(r.err, /node cli\.ts add +<run> --section/);
+  assert.match(r.err, /kinds: http, recording/);
+});

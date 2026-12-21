@@ -117,6 +117,7 @@ knows the review was not independent.
 $CLI init     [--title <text>]                        start a run; prints its folder
 $CLI validate <run>                                   every problem with run.json
 $CLI set      <run> <item> <status> [--note <text>]   refused without the evidence the status needs
+$CLI add      <run> --section <heading> --id <id> --text <text>   a "Found while verifying" item
 $CLI run      <run> --item <id> [--kind test] -- <command...>   run it, keep the output as evidence
 $CLI attach   <run> --item <id> --kind <kind> --summary <text> (--path <file> | --text <text>)
 $CLI import   <run> <runner results.json>             recordings and statuses from the runner

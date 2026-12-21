@@ -73,6 +73,10 @@ it needs is refused by `set`, and by `serve` and `report` later.
 
 - **A file you made** (a screenshot, an exported file):
   `$CLI attach <run> --item <id> --kind screenshot --summary "<what it shows>" --path <file>`.
+  Kinds: `http`, `recording` (.gif .mp4 .webm), `screenshot` (.png .jpg
+  .webp), `log` (a server log, a trace), `code`, `test`. Command output always
+  comes through `run`. `--origin` defaults to `verifier`. `$CLI` with no
+  arguments prints every command and flag.
 
 - **Couldn't run it** (no credentials, no device): `blocked`, with a note
   saying what is missing.
@@ -82,14 +86,24 @@ it needs is refused by `set`, and by `serve` and `report` later.
   evidence and keep `fail`. Not reproduced after a real attempt: add your
   evidence, set the status you saw, and say in the note what you tried.
 
+Run checks that may crash or corrupt the app last, or restart it after
+them, so one crash doesn't fail every check after it.
+
 A failure may be the checklist's, not the app's: read the code before
 calling it a bug, and say which it is in the note.
 
 ## 3. Found while verifying
 
-A problem you hit that no item covers: add an item to the most fitting
-section with `"origin": "found-while-verifying"`, your evidence, and its
-status. Don't add items for things that work.
+A problem you hit that no item covers: add it with `add` (the one way you
+may add to the list; you still never change existing items), then its
+evidence and status. Don't add items for things that work.
+
+```bash
+$CLI add <run> --section "<an existing heading>" --id <new-id> --surface api \
+  --text "Posting invalid JSON returns 400, and the server keeps running"
+$CLI run <run> --item <new-id> -- curl -sS -i -X POST http://127.0.0.1:4500/todos -d 'not json'
+$CLI set <run> <new-id> fail --note "empty reply; the server exited"
+```
 
 ## 4. Finish
 

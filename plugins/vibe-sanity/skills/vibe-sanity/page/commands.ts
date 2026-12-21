@@ -154,6 +154,51 @@ export function cmdSet(args: Args): number {
   return 0;
 }
 
+// ---------- add ----------
+
+/**
+ * Adds an item the verifier tripped over ("Found while verifying") or the
+ * reviewer found by reading ("Found in review"). Plain review items are the
+ * reviewer's to write in run.json; this never changes an existing item.
+ */
+export function cmdAdd(args: Args): number {
+  const [path] = args.positional;
+  const id = str(args, "id");
+  const text = str(args, "text");
+  const section = str(args, "section");
+  if (!path || !id || !text || !section) {
+    throw new Error('usage: cli.ts add <run> --section <heading> --id <id> --text <text> [--surface ui|api|cli|other] [--origin found-while-verifying|found-in-review]');
+  }
+  const itemOrigin = str(args, "origin") ?? "found-while-verifying";
+  if (!["found-while-verifying", "found-in-review"].includes(itemOrigin)) {
+    throw new Error("--origin must be found-while-verifying or found-in-review; review items go in run.json");
+  }
+  const dir = runDir(path);
+  const run = readRaw(dir);
+  if (allRunItems(run).some((i) => i.id === id)) throw new Error(`An item "${id}" already exists`);
+  let sec = run.sections.find((s) => s.heading.toLowerCase() === section.toLowerCase());
+  if (!sec) {
+    sec = { heading: section, items: [] };
+    run.sections.push(sec);
+  }
+  const surface = str(args, "surface");
+  sec.items.push({
+    id,
+    text: redact(text),
+    origin: itemOrigin as "found-while-verifying" | "found-in-review",
+    ...(surface ? { surface: surface as "ui" } : {}),
+    evidence: [],
+  });
+  const problems = itemProblems(run, dir, id);
+  if (problems.length) {
+    console.error(`Not added:\n  - ${problems.join("\n  - ")}`);
+    return 1;
+  }
+  writeRaw(dir, run);
+  console.log(`Added ${id} to "${sec.heading}". Add its evidence, then set its status.`);
+  return 0;
+}
+
 // ---------- evidence ----------
 
 function evidenceFor(dir: string, fields: Omit<Evidence, "commit" | "dirty">): Evidence {

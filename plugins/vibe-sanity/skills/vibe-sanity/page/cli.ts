@@ -6,9 +6,13 @@
 //   node cli.ts init     [--title <text>] [--repo <dir>]          make the run folder, print its path
 //   node cli.ts validate <run>                                    list every problem with run.json
 //   node cli.ts set      <run> <item-id> <status> [--note <text>] set a status; refused without the evidence it needs
+//   node cli.ts add      <run> --section <heading> --id <id> --text <text> [--surface ui|api|cli|other]
+//                             [--origin found-while-verifying|found-in-review]   an item found along the way
 //   node cli.ts run      <run> [--item <id>] [--kind command|test] [--summary <text>] -- <command...>
 //                                                                 run a command, keep its output as evidence
 //   node cli.ts attach   <run> --item <id> --kind <kind> --summary <text> (--path <file> | --text <text>)
+//                             [--origin verifier|reviewer|runner|implementer]
+//                             kinds: http, recording (.gif .mp4 .webm), screenshot (.png .jpg .webp), log, code, test
 //   node cli.ts import   <run> <results.json>                     bring in the runner's results
 //   node cli.ts serve    <run> [--port 0] [--no-open] [--timeout-hours 12]
 //   node cli.ts report   <run>                                    write and print report.md
@@ -21,6 +25,7 @@
 //   node cli.ts serve  <checklist.md> [--results <json>] [--port 0] [--agent <name>] [--no-open]
 //   node cli.ts render <checklist.md> [--results <json>] [--output <html>] [--agent <name>] [--no-open]
 
+import { readFileSync } from "node:fs";
 import { readFile, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, resolve } from "node:path";
@@ -37,6 +42,7 @@ import {
   summaryMarkdown,
 } from "./checklist.ts";
 import {
+  cmdAdd,
   cmdAttach,
   cmdImport,
   cmdInit,
@@ -52,14 +58,15 @@ import {
 import { cmdShare } from "./share.ts";
 import { openInBrowser, servePage } from "./server.ts";
 
-const VALUED = ["results", "port", "agent", "output", "timeout-hours", "title", "repo", "note", "item", "kind", "summary", "path", "text", "origin", "pr"];
-const COMMANDS = ["init", "validate", "set", "run", "attach", "import", "serve", "report", "render", "share"];
+const VALUED = ["results", "port", "agent", "output", "timeout-hours", "title", "repo", "note", "item", "kind", "summary", "path", "text", "origin", "pr", "id", "section", "surface"];
 
 const [command, ...rest] = process.argv.slice(2);
 const args = parseArgs(rest, VALUED);
+/** The comment at the top of this file is the help text. */
 const usage = () => {
-  const head = (process.argv[1] && new URL(import.meta.url).pathname) || "cli.ts";
-  console.error(`usage: node ${head} <${COMMANDS.join("|")}> ... (see the top of cli.ts)`);
+  const own = readFileSync(new URL(import.meta.url), "utf8").split("\n");
+  const help = own.slice(1, own.findIndex((l, i) => i > 0 && !l.startsWith("//"))).map((l) => l.replace(/^\/\/ ?/, ""));
+  console.error(help.join("\n"));
   return 2;
 };
 // Who ran the tests, for the badges and the Done button. Claude Code marks
@@ -136,6 +143,7 @@ async function main(): Promise<number> {
     case "init": return cmdInit(args);
     case "validate": return cmdValidate(args);
     case "set": return cmdSet(args);
+    case "add": return cmdAdd(args);
     case "run": return cmdRun(args);
     case "attach": return cmdAttach(args);
     case "import": return cmdImport(args);

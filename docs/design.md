@@ -1,6 +1,6 @@
 # Design: vibe-sanity, a verification gate before merge
 
-**Status:** revised draft for owner review (2026-12-19). No code changes until approved.
+**Status:** approved 2026-12-21; phases 0 to 2 built on branch `verification-gate` (see the checkboxes).
 **Name:** vibe-sanity (repo, plugin, skill). Domain: vibesanity.dev. Keep the name in one constant.
 
 This revises the "agent verification checklist" draft against what this repo already does. The biggest change: the checklist is written **after** the work, as the last step before a PR merges. There is no plan-before-coding phase and no lock phase.
@@ -186,25 +186,25 @@ Unchanged from the draft: one container, one data folder, a token for writers, r
 ### Phase 0: fixes (before anything else)
 
 - [x] `serve` checks Host and Origin, with tests.
-- [ ] Clean-install test from a fresh clone, with an isolated Claude config and HOME.
+- [x] Clean-install test from a fresh clone, with an isolated Claude config and HOME.
 
 ### Phase 1: local
 
-- [ ] SKILL.md runs reviewer, then verifier, then the person, after the work.
-- [ ] Statuses `blocked` and `needs_human`; `covered` kept.
-- [ ] `run.json` with `schema_version`, in `.vibe-sanity/runs/`.
-- [ ] `pass` / `fail` without valid evidence is rejected by `serve` and `report`.
-- [ ] Evidence has origin, commit and sha256.
-- [ ] Items checked on an older commit or a dirty tree are marked.
-- [ ] `run -- <command>` and secret redaction.
-- [ ] The report has every mandatory section, counts from saved data.
+- [x] SKILL.md runs reviewer, then verifier, then the person, after the work.
+- [x] Statuses `blocked` and `needs_human`; `covered` kept.
+- [x] `run.json` with `schema_version`, in `.vibe-sanity/runs/`.
+- [x] `pass` / `fail` without valid evidence is rejected by `serve` and `report`.
+- [x] Evidence has origin, commit and sha256.
+- [x] Items checked on an older commit or a dirty tree are marked.
+- [x] `run -- <command>` and secret redaction.
+- [x] The report has every mandatory section, counts from saved data.
 - [ ] A new user can install it and produce a report from the README alone.
 
 ### Phase 2: GitHub sharing
 
-- [ ] Running `share` twice leaves one updated comment.
-- [ ] Branch and uncommitted work untouched.
-- [ ] Public repos upload no evidence files without the flag; forks get text only.
+- [x] Running `share` twice leaves one updated comment.
+- [x] Branch and uncommitted work untouched.
+- [x] Public repos upload no evidence files without the flag; forks get text only.
 - [ ] README has a demo GIF and a real example report.
 
 **Public launch** after phase 2, once used on 5 to 10 real PRs.
