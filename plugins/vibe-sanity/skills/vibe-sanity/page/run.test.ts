@@ -336,3 +336,31 @@ test("page: carried badge, started ticks and the retired list", () => {
   assert.doesNotMatch(html, /<details class="retired" open/);
   assert.doesNotMatch(renderHtml(runToChecklist(makeRun([]), "/run", C1)), /class="retired"/);
 });
+
+// ---- final review fixes ----
+
+test("carried is refused on a run without since", () => {
+  const carried = { run: "f-1111111", branch: "f", commit: C1 };
+  const run = makeRun([item("a", { status: "pass", evidence: [ev("http")], paths: ["a"], carried })]);
+  assert.ok(validateRun(run, { dir: runDirWith(), files: false }).includes("item a: carried is only valid in a release run (one started with `init --since`)"));
+  // Snapshots get no pass for carried.
+  assert.ok(validateRun(run, { dir: runDirWith(), files: false, snapshot: true }).some((x) => x.startsWith("item a: carried is only valid")));
+  assert.deepEqual(validateRun({ ...run, since: "v1" }, { dir: runDirWith(), files: false }), []);
+});
+
+test("person evidence without since is refused outside snapshots, even on a carried item", () => {
+  const tick = ev("person", { origin: "person", summary: "Ticked done by a person", text: undefined });
+  const carried = { run: "f-1111111", branch: "f", commit: C1 };
+  const run = makeRun([item("a", { status: "needs_human", note: "looks", evidence: [tick], paths: ["a"], carried })]);
+  const p = validateRun(run, { dir: runDirWith(), files: false });
+  assert.ok(p.includes("item a evidence 1: person evidence is only valid on a carried item in a release run"), p.join("\n"));
+  const plain = makeRun([item("a", { status: "needs_human", note: "looks", evidence: [tick] })]);
+  assert.deepEqual(validateRun(plain, { dir: runDirWith(), files: false, snapshot: true }), []);
+});
+
+test("report: Carried over is listed whenever something is carried, since or not", () => {
+  const run = makeRun([item("c", { status: "pass", evidence: [ev("http")], paths: ["a"], carried: carriedFrom })]);
+  const md = reportMarkdown(buildReport(run, {}, C1, false));
+  assert.match(md, /1 passed \(1 carried over\)/);
+  assert.match(md, /### Carried over \(1\)\n\n- Check c/);
+});

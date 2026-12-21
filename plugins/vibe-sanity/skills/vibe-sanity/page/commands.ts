@@ -79,14 +79,15 @@ function readRaw(dir: string): Run {
 
 /**
  * Every carried-item problem for a run in `dir`: checked against the history
- * store, and against uncommitted changes under the item's paths. [] for a run
- * that is not a release run (no store access then).
+ * store, and against uncommitted changes under the item's paths. Runs for a
+ * release run, a run with a carried item, or a run whose name has a start in
+ * the store; [] for any other run.
  */
 export function carriedProblems(dir: string, run: Run): string[] {
-  if (run.since === undefined) return [];
+  if (run.since === undefined && !allRunItems(run).some((i) => i.carried !== undefined) && !hasStart(dir)) return [];
   try {
     const { root } = gitStateOrNone(dir);
-    if (!root) return ["this is a release run, but it is not inside a git repo; carried items cannot be checked"];
+    if (!root) return ["this is a release run or carries a check, but it is not inside a git repo; carried items cannot be checked"];
     const store = storeFor(root);
     const name = basename(dir);
     const problems = checkCarried(run, name, root, store);
@@ -100,6 +101,16 @@ export function carriedProblems(dir: string, run: Run): string[] {
     return problems;
   } catch (e) {
     return [`carried items could not be checked: ${(e as Error).message}`];
+  }
+}
+
+/** Whether the store holds a release run's start under this run's folder name. False on any doubt about the repo. */
+function hasStart(dir: string): boolean {
+  try {
+    const { root } = gitStateOrNone(dir);
+    return storeFor(root).readStart(basename(dir)) !== undefined;
+  } catch {
+    return false;
   }
 }
 

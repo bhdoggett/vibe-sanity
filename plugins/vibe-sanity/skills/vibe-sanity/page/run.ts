@@ -196,6 +196,8 @@ export function validateRun(raw: unknown, opts: ValidateOptions): string[] {
     return problems;
   }
 
+  // Only a release run may carry a check or hold a person's tick.
+  const release = isText(run.since);
   const ids = new Set<string>();
   let count = 0;
   run.sections.forEach((s: any, si: number) => {
@@ -228,6 +230,7 @@ export function validateRun(raw: unknown, opts: ValidateOptions): string[] {
         if (!c || typeof c !== "object" || !isText(c.run) || !isText(c.branch) || typeof c.commit !== "string" || !SHA.test(c.commit) || !okPr) {
           p(at, "carried needs run, branch and the commit as a git sha");
         }
+        if (!release) p(at, "carried is only valid in a release run (one started with `init --since`)");
       }
       if (!Array.isArray(it.evidence)) return p(at, "evidence must be an array ([] when there is none)");
 
@@ -244,7 +247,8 @@ export function validateRun(raw: unknown, opts: ValidateOptions): string[] {
         if (typeof e.text === "string" && redact(e.text) !== e.text) p(ew, "text holds what looks like a secret; redact it");
         const fileKind = e.kind === "recording" || e.kind === "screenshot";
         if (fileKind && !isText(e.path)) p(ew, `${e.kind} evidence needs a path`);
-        if (e.kind === "person" && !it.carried && !opts.snapshot) p(ew, "person evidence is only valid on a carried item");
+        const personal = e.kind === "person" || e.origin === "person";
+        if (personal && !opts.snapshot && (!it.carried || !release)) p(ew, "person evidence is only valid on a carried item in a release run");
         if (!fileKind && e.kind !== "person" && !isText(e.path) && !isText(e.text)) p(ew, "needs text or a path");
         if (e.kind === "command" && (!isText(e.command) || typeof e.exit_code !== "number")) {
           p(ew, "command evidence needs command and exit_code; use `cli.ts run -- <command>`");
@@ -549,7 +553,7 @@ export function reportMarkdown(rep: Report, link: EvidenceLink = () => undefined
   section("Failed", "failed", "None.");
   section("Needs a person", "needs_person", "None.");
   section("Passed", "passed", "None.");
-  if (run.since) section("Carried over", "carried", "None.");
+  if (run.since || c.carried) section("Carried over", "carried", "None.");
   lines.push(`### Not covered (lower risk) (${run.not_covered.length})`, "");
   lines.push(
     run.not_covered.length

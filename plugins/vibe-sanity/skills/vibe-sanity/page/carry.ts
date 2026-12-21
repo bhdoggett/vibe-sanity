@@ -66,21 +66,27 @@ function evidenceKey(evidence: Evidence[]): string {
 
 const sameList = (a: string[] | undefined, b: string[] | undefined) => JSON.stringify(a ?? []) === JSON.stringify(b ?? []);
 
-/** Every carried-item problem in a release run, checked against the store. [] for a non-release run. */
+/**
+ * Every carried-item problem in a release run, checked against the store.
+ * [] for a plain run: no `since`, nothing carried and no start in the store.
+ */
 export function checkCarried(run: Run, runName: string, root: string, store: HistoryStore): string[] {
-  if (run.since === undefined) return [];
   const items = allRunItems(run);
   const carried = items.filter((it) => it.carried !== undefined);
   const start = store.readStart(runName);
+  if (run.since === undefined && carried.length === 0 && !start) return [];
+  if (run.since === undefined) {
+    // Removing `since` turns nothing off: nothing carries, and the starting set still holds.
+    return [
+      ...carried.map((it) => `item ${it.id}: carried, but this run has no since: only a release run can carry a check; run it again`),
+      ...(start ? missingChecks(start, items, run) : []),
+    ];
+  }
   if (!start) {
     return carried.map((it) => `item ${it.id}: carried, but this release run's starting checks are not in the history store; run it again`);
   }
 
-  const problems: string[] = [];
-  const present = new Set([...items.map((it) => it.id), ...(run.retired ?? []).map((r) => r.id)]);
-  for (const c of start.checks) {
-    if (!present.has(c.id)) problems.push(`check ${c.id} from ${c.source_run} is missing: keep it or retire it with a reason`);
-  }
+  const problems = missingChecks(start, items, run);
 
   // run.commit is editable; the start's head is not. Diffs run against it and,
   // when fix rounds moved on since init, against the repo's HEAD too.
@@ -98,6 +104,14 @@ export function checkCarried(run: Run, runName: string, root: string, store: His
     if (problem) problems.push(`item ${it.id}: carried, but ${problem}; run it again`);
   }
   return problems;
+}
+
+/** Starting checks that are neither in the run nor retired. */
+function missingChecks(start: ReleaseStart, items: RunItem[], run: Run): string[] {
+  const present = new Set([...items.map((it) => it.id), ...(run.retired ?? []).map((r) => r.id)]);
+  return start.checks
+    .filter((c) => !present.has(c.id))
+    .map((c) => `check ${c.id} from ${c.source_run} is missing: keep it or retire it with a reason`);
 }
 
 /** Why one carried item may not stay carried, or undefined when it may. */

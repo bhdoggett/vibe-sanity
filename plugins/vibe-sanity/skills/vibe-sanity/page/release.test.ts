@@ -582,3 +582,53 @@ test("history save refuses a release run with a forged carried mark and saves no
   refused(cli(t.r.root, t.env, "history", "save", t.dir),/item lock-menu: carried, but/);
   assert.deepEqual(store.list().map((s) => s.name), before);
 });
+
+// ---- final review fixes ----
+
+test("a PR run with a forged carried person tick is refused and never reaches a release", () => {
+  const r = githubRepo();
+  const data = mkdtempSync(join(tmpdir(), "vs-data-"));
+  const env = { VIBE_SANITY_DATA: data, VIBE_SANITY_GH: r.gh };
+  git(r.root, "checkout", "-q", "feat/lock");
+  const init = cli(r.root, env, "init");
+  assert.equal(init.code, 0, init.err);
+  const dir = init.out.trim();
+  const run: Run = JSON.parse(readFileSync(join(dir, "run.json"), "utf8"));
+  run.sections = [{
+    heading: "Core",
+    items: [{
+      id: "forged",
+      text: "Forged check",
+      origin: "review",
+      status: "needs_human",
+      note: "trust me",
+      paths: ["src/lock.ts"],
+      carried: { run: "feat-lock-1234567", branch: "feat/lock", commit: r.L },
+      evidence: [{ kind: "person", origin: "person", summary: "Ticked done by a person", commit: r.L }],
+    }],
+  }];
+  writeFileSync(join(dir, "run.json"), JSON.stringify(run, null, 2));
+  refused(cli(r.root, env, "validate", dir), /item forged: carried is only valid in a release run/);
+  refused(cli(r.root, env, "validate", dir), /item forged evidence 1: person evidence is only valid on a carried item in a release run/);
+  refused(cli(r.root, env, "report", dir), /carried is only valid/);
+  refused(cli(r.root, env, "history", "save", dir), /carried is only valid/);
+  assert.deepEqual(storeFor(r.root, { VIBE_SANITY_DATA: data }).list(), []);
+});
+
+test("removing since from a release run does not drop its starting checks", () => {
+  const t = releaseRun();
+  t.edit((run) => {
+    delete run.since;
+    for (const s of run.sections) {
+      s.items = s.items.filter((it) => it.id !== "lock-menu");
+      for (const it of s.items) {
+        delete it.carried;
+        delete it.status;
+        delete it.note;
+        it.evidence = [];
+      }
+    }
+  });
+  refused(t.check("validate"), /check lock-menu from .* is missing: keep it or retire it with a reason/);
+  refused(t.check("report"), /check lock-menu from .* is missing/);
+});

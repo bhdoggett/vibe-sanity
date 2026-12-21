@@ -186,10 +186,30 @@ function fixture() {
   return { root, A, head, saved, rel, release };
 }
 
-test("checkCarried: [] for a run without since", () => {
-  const { root, head, rel } = fixture();
+test("checkCarried: [] for a plain run with nothing carried and no start", () => {
+  const { root, head } = fixture();
   const store = storeWith([], undefined, head);
-  assert.deepEqual(checkCarried(makeRun([rel()]), RELEASE, root, store), []);
+  assert.deepEqual(checkCarried(makeRun([item("a")]), RELEASE, root, store), []);
+});
+
+test("checkCarried: carried without since is refused, even when it matches the store", () => {
+  const { root, head, saved, rel } = fixture();
+  const noStart = storeWith([saved], undefined, head);
+  assert.deepEqual(checkCarried(makeRun([rel()], { branch: "main", commit: head }), RELEASE, root, noStart), [
+    "item a: carried, but this run has no since: only a release run can carry a check; run it again",
+  ]);
+  const withStart = storeWith([saved], [startCheck("a", { steps: ["open it"] })], head);
+  assert.deepEqual(checkCarried(makeRun([rel()], { branch: "main", commit: head }), RELEASE, root, withStart), [
+    "item a: carried, but this run has no since: only a release run can carry a check; run it again",
+  ]);
+});
+
+test("checkCarried: removing since from a release run still checks its starting set", () => {
+  const { root, head, saved } = fixture();
+  const store = storeWith([saved], [startCheck("a", { steps: ["open it"] }), startCheck("b", { carried: false })], head);
+  assert.deepEqual(checkCarried(makeRun([item("a")], { branch: "main", commit: head }), RELEASE, root, store), [
+    `check b from ${SOURCE} is missing: keep it or retire it with a reason`,
+  ]);
 });
 
 test("checkCarried: all good gives no problems", () => {
