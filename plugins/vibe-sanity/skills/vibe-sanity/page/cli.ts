@@ -12,7 +12,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { readFile, stat, writeFile } from "node:fs/promises";
 import { spawn, spawnSync } from "node:child_process";
 import { homedir } from "node:os";
-import { dirname, extname, join, resolve } from "node:path";
+import { dirname, extname, resolve } from "node:path";
 import {
   applyResults,
   type Checklist,
@@ -25,7 +25,6 @@ import {
   parseResults,
   renderHtml,
   resolvePath,
-  slugify,
   summarize,
   summaryMarkdown,
 } from "./checklist.ts";
@@ -82,7 +81,9 @@ function openInBrowser(target: string): void {
 
 async function render(): Promise<void> {
   const list = await loadChecklist();
-  const output = resolve(flag("output") ?? join(homedir(), "Downloads", `${slugify(list.title)}.html`));
+  // Beside the checklist by default: ~/Downloads may not exist (a fresh
+  // account, a container, Linux without a desktop).
+  const output = resolve(flag("output") ?? source.replace(/\.md$/i, "") + ".html");
   await writeFile(output, renderHtml(list, { agent }));
   console.log(`Wrote ${output}`);
   if (open) openInBrowser(output);

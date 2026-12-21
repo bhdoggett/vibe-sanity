@@ -279,3 +279,12 @@ test("the results name the agent that ran the tests", () => {
   assertEquals(sum.items[0].agent, { status: "pass", note: "seen" });
   assertStringIncludes(summaryMarkdown(sum), "  > Codex (pass): seen");
 });
+
+test("copy buttons appear only where the server can copy files", () => {
+  const list = parseChecklist(SAMPLE);
+  applyResults(list, [{ match: "extract transcript", status: "pass", note: "", gif: "/r/a.gif" }]);
+  const paths = mediaPaths(list);
+  const media = (p: string) => mediaRoute(paths, p);
+  assertStringIncludes(renderHtml(list, { served: true, media, copyFiles: true }), 'class="copy-media"');
+  assertEquals(renderHtml(list, { served: true, media, copyFiles: false }).includes('class="copy-media"'), false);
+});

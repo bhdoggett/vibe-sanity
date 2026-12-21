@@ -329,6 +329,8 @@ interface RenderContext {
   media: MediaUrl;
   /** Who ran the tests, as the badges and the Done button name them. */
   agent: string;
+  /** Whether the server can put a file on the clipboard (macOS only). */
+  copyFiles: boolean;
 }
 
 function renderAgent(result: AgentResult, ctx: RenderContext): string {
@@ -344,7 +346,7 @@ function renderAgent(result: AgentResult, ctx: RenderContext): string {
   // on the clipboard, since a browser can only copy text and PNG images.
   const link = (path: string) => {
     const url = escapeHtml(media(path));
-    const copy = url.startsWith("/media/")
+    const copy = ctx.copyFiles && url.startsWith("/media/")
       ? ` <button type="button" class="copy-media" data-src="${url}">copy</button>`
       : "";
     return `<a href="${url}" target="_blank">${escapeHtml(path)}</a>${copy}`;
@@ -413,10 +415,14 @@ function renderItems(items: Item[], prefix: string, ctx: RenderContext): string 
  */
 export function renderHtml(
   list: Checklist,
-  opts: { served?: boolean; media?: MediaUrl; agent?: string } = {},
+  opts: { served?: boolean; media?: MediaUrl; agent?: string; copyFiles?: boolean } = {},
 ): string {
   const served = !!opts.served;
-  const ctx: RenderContext = { media: opts.media ?? fileUrl, agent: opts.agent || "Claude" };
+  const ctx: RenderContext = {
+    media: opts.media ?? fileUrl,
+    agent: opts.agent || "Claude",
+    copyFiles: opts.copyFiles ?? process.platform === "darwin",
+  };
   const intro = list.intro.map((p) => `<p>${inline(p)}</p>`).join("\n");
   const sections = list.sections.map((s, i) =>
     `<section data-heading="${escapeHtml(s.heading)}" data-index="${i}">

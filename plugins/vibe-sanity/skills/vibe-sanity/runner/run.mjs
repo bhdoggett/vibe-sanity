@@ -10,7 +10,8 @@
 // A spec with "url" (or --url) drives a browser; without one, a Tauri app.
 // The spec format is in README.md beside this file.
 
-import { readFileSync, writeFileSync, mkdirSync, rmSync, existsSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdirSync, rmSync, existsSync, copyFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { dirname, join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { spawnSync } from "node:child_process";
@@ -31,6 +32,29 @@ if (!existsSync(specPath)) {
   process.exit(2);
 }
 const spec = JSON.parse(readFileSync(specPath, "utf8"));
+// A spec mistake should say what is wrong, not crash halfway through a run.
+if (!Array.isArray(spec.tests) || spec.tests.length === 0) {
+  console.error(`${specPath}: "tests" must be a non-empty array`);
+  process.exit(2);
+}
+spec.tests.forEach((t, i) => {
+  if (!t || typeof t.name !== "string" || !/^[\w.-]+$/.test(t.name)) {
+    console.error(`${specPath}: tests[${i}] needs a "name" made of letters, digits, ".", "_" or "-" (it names the recording files)`);
+    process.exit(2);
+  }
+  if (!Array.isArray(t.steps)) {
+    console.error(`${specPath}: tests[${i}] ("${t.name}") needs a "steps" array`);
+    process.exit(2);
+  }
+});
+
+// Recordings need ffmpeg. Without it a run would pass with no recording, and
+// a frontend pass without a recording is worth nothing, so stop before starting.
+if (spawnSync("ffmpeg", ["-version"]).status !== 0) {
+  console.error("ffmpeg is not installed or not on PATH. The runner needs it to encode recordings.\n" +
+    "  macOS: brew install ffmpeg    Debian/Ubuntu: sudo apt install ffmpeg    Windows: winget install ffmpeg");
+  process.exit(2);
+}
 const port = Number(flag("port", spec.port ?? 9223));
 const webUrl = flag("url", spec.url);
 const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
@@ -45,13 +69,28 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // ---------- the app: a driver per kind ----------
 /**
  * The runner's packages install on first use, so a checklist with no app
- * tests never pays for them.
+ * tests never pays for them. They go in a cache folder, not next to this
+ * file: an installed plugin's folder belongs to the agent's plugin manager,
+ * and is replaced on every update. The folder is named after the lockfile,
+ * so a changed lockfile installs afresh. VIBE_SANITY_CACHE moves it.
  */
+const lock = readFileSync(join(here, "package-lock.json"));
+const cacheRoot = process.env.VIBE_SANITY_CACHE ??
+  join(process.env.XDG_CACHE_HOME || join(homedir(), ".cache"), "vibe-sanity");
+// A clone used for development keeps its node_modules where it is.
+const deps = existsSync(join(here, "node_modules"))
+  ? here
+  : join(cacheRoot, `runner-${createHash("sha256").update(lock).digest("hex").slice(0, 12)}`);
 function ensureDeps() {
-  if (existsSync(join(here, "node_modules"))) return;
-  log("first run: installing the runner's packages (npm ci)");
-  const r = spawnSync("npm", ["ci", "--no-audit", "--no-fund"], { cwd: here, stdio: "inherit" });
-  if (r.status !== 0) throw new Error(`npm ci failed in ${here}`);
+  if (existsSync(join(deps, "node_modules"))) return;
+  log(`first run: installing the runner's packages (npm ci) in ${deps}`);
+  mkdirSync(deps, { recursive: true });
+  for (const f of ["package.json", "package-lock.json"]) copyFileSync(join(here, f), join(deps, f));
+  const r = spawnSync("npm", ["ci", "--no-audit", "--no-fund"], { cwd: deps, stdio: "inherit" });
+  if (r.status !== 0) {
+    rmSync(join(deps, "node_modules"), { recursive: true, force: true });
+    throw new Error(`npm ci failed in ${deps}`);
+  }
 }
 
 /** Launches the browser, downloading it once if Playwright has not yet. */
@@ -61,7 +100,7 @@ async function launch(browserType, options) {
   } catch (err) {
     if (!/Executable doesn't exist/.test(err.message)) throw err;
     log(`first run: downloading ${browserType.name()} for Playwright`);
-    const cli = join(here, "node_modules/playwright/cli.js");
+    const cli = join(deps, "node_modules/playwright/cli.js");
     const r = spawnSync(process.execPath, [cli, "install", browserType.name()], { stdio: "inherit" });
     if (r.status !== 0) throw err;
     return browserType.launch(options);
@@ -75,7 +114,7 @@ async function launch(browserType, options) {
 /** A Tauri app built with tauri-plugin-mcp-bridge, over its WebSocket. */
 async function tauriDriver() {
   ensureDeps();
-  const mod = (f) => import(join(here, "node_modules/@hypothesi/tauri-mcp-server/dist/driver", f));
+  const mod = (f) => import(join(deps, "node_modules/@hypothesi/tauri-mcp-server/dist/driver", f));
   const sm = await mod("session-manager.js");
   const wi = await mod("webview-interactions.js");
   const pc = await mod("plugin-commands.js");
@@ -129,6 +168,9 @@ function windowPosition() {
       out.push({ name: ObjC.unwrap(sc.localizedName), x: f.origin.x, y: f.origin.y, h: f.size.height });
     }
     JSON.stringify(out);`;
+  if (process.platform !== "darwin") {
+    throw new Error(`--display works on macOS only; use --window-position x,y instead`);
+  }
   const res = spawnSync("osascript", ["-l", "JavaScript", "-e", jxa], { encoding: "utf8" });
   const screens = res.status === 0 ? JSON.parse(res.stdout) : [];
   const main = screens[0];
@@ -145,7 +187,7 @@ function windowPosition() {
 /** A web app in a browser Playwright starts. Tabs it opens are windows "page-2" and on. */
 async function webDriver(url) {
   ensureDeps();
-  const pw = await import(join(here, "node_modules/playwright/index.mjs"));
+  const pw = await import(join(deps, "node_modules/playwright/index.mjs"));
   const browserType = pw[spec.browser ?? "chromium"] ?? pw.chromium;
   // A window placed on a screen has to be shown, so a position means headed.
   const position = windowPosition();
@@ -738,7 +780,7 @@ for (const test of spec.tests) {
     status,
     // "explain" is what the spec's author knows about this test either way,
     // such as a finding read from the code that the run alone cannot show.
-    note: [error ? `Failed: ${error.message}` : test.note ?? "Ran in the app through the MCP bridge; see the recording.", test.explain].filter(Boolean).join(" "),
+    note: [error ? `Failed: ${error.message}` : test.note ?? (webUrl ? "Ran in the browser through Playwright; see the recording." : "Ran in the app through the MCP bridge; see the recording."), test.explain].filter(Boolean).join(" "),
     evidence: lines.join("\n"),
     ...(media.gif ? { gif: media.gif } : {}),
     ...(media.mp4 ? { video: media.mp4 } : {}),
