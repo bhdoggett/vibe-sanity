@@ -154,7 +154,9 @@ test("list marks release runs, orders oldest first; read of a missing run is und
   assert.deepEqual(store.readStart("f-2222222"), start);
 });
 
-test("a failed save leaves the old snapshot intact and no temp folder", () => {
+const cantBlockReads = process.platform === "win32" || process.getuid?.() === 0 ? "chmod can't block reads here (root or Windows)" : false;
+
+test("a failed save leaves the old snapshot intact and no temp folder", { skip: cantBlockReads }, () => {
   const store = new LocalHistoryStore(tmp());
   const dir = runWithGif({});
   store.save(dir);
