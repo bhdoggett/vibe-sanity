@@ -306,7 +306,7 @@ test("renderHtml served: a heartbeat, the stopped and stopping banners, and unsa
   const served = renderHtml(list, { served: true });
   assertStringIncludes(served, "fetch('/ping')");
   assertStringIncludes(served, "20000");
-  assertStringIncludes(served, "The server has stopped. Your ticks and notes are kept in this browser. Run <code>serve</code> for this run again and reload this page to save them.");
+  assertStringIncludes(served, "The server has stopped. Your ticks and notes are kept in this browser. Ask Claude to serve this checklist again, then reload this page to save them.");
   assertStringIncludes(served, "The server stops at ' + ");
   assertStringIncludes(served, "' unless something changes on this page.");
   assertStringIncludes(served, "KEY + ':unsaved'");

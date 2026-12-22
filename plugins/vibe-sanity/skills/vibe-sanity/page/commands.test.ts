@@ -494,7 +494,7 @@ test("render of a markdown checklist keys the page by the file's absolute path",
   assert.equal(r.code, 0, r.err);
   const html = readFileSync(join(folder, "list.html"), "utf8");
   const key = html.match(/const KEY = 'vibe-sanity:' \+ "([^"]*)";/)![1];
-  assert.ok(key.startsWith(join(realpathSync(folder), "list.md") + "#") || key.startsWith(join(folder, "list.md") + "#"), key);
+  assert.ok([join(realpathSync(folder), "list.md"), join(folder, "list.md")].includes(key), key);
 });
 
 test("report and render name the repo: the folder name when there is no origin", () => {

@@ -485,7 +485,7 @@ function renderRetired(items: { text: string; reason: string }[]): string {
  */
 export function renderHtml(
   list: Checklist,
-  opts: { served?: boolean; media?: MediaUrl; agent?: string; copyFiles?: boolean } = {},
+  opts: { served?: boolean; media?: MediaUrl; agent?: string; copyFiles?: boolean; restart?: string } = {},
 ): string {
   const served = !!opts.served;
   const ctx: RenderContext = {
@@ -524,7 +524,11 @@ ${PAGE_CSS}
 </head>
 <body>
 <header>
-${served ? `<div class="banner banner-stopped" id="server-stopped" role="alert" hidden>The server has stopped. Your ticks and notes are kept in this browser. Run <code>serve</code> for this run again and reload this page to save them.</div>
+${served ? `<div class="banner banner-stopped" id="server-stopped" role="alert" hidden>The server has stopped. Your ticks and notes are kept in this browser. ${
+  opts.restart
+    ? `Ask ${escapeHtml(opts.agent || "Claude")} to run <code id="restart-cmd">${escapeHtml(opts.restart)}</code> <button type="button" class="copy-cmd">copy</button> then reload this page to save them.`
+    : `Ask ${escapeHtml(opts.agent || "Claude")} to serve this checklist again, then reload this page to save them.`
+}</div>
 <div class="banner banner-expiring" id="server-expiring" role="status" hidden></div>` : ""}
   <div class="head">
     <div class="title-row">
@@ -614,7 +618,7 @@ ${sections}
       savedLabel.textContent = restored ? 'Restored unsaved changes' : 'Saved';
       restored = false;
     })
-    .catch(() => { savedLabel.textContent = 'Not saved: the server has stopped'; stopped(); ping(); });
+    .catch(() => { savedLabel.textContent = 'Not saved'; stopped(); ping(); });
   };
   const save = () => {
     localStorage.setItem(KEY, JSON.stringify(state));
@@ -863,6 +867,12 @@ ${sections}
   });
 
   document.addEventListener('click', async (e) => {
+    const c = e.target.closest('.copy-cmd');
+    if (c) {
+      await navigator.clipboard.writeText(document.getElementById('restart-cmd').textContent);
+      c.textContent = 'Copied'; setTimeout(() => { c.textContent = 'copy'; }, 1500);
+      return;
+    }
     const b = e.target.closest('.copy-media');
     if (!b) return;
     const r = await fetch(b.dataset.src, { method: 'POST' }).catch(() => null);

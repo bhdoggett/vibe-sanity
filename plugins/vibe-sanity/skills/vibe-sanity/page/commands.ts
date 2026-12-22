@@ -35,7 +35,7 @@ import {
   type Status,
   validateRun,
 } from "./run.ts";
-import { openInBrowser, servePage } from "./server.ts";
+import { openInBrowser, restartCommand, servePage } from "./server.ts";
 
 export const RUNS_DIR = ".vibe-sanity/runs";
 
@@ -516,8 +516,9 @@ export function repoOf(dir: string): string | undefined {
 }
 
 /** Writes report.md. `known` saves the git lookups when the caller has them. */
-function writeReport(dir: string, run: Run, state: PageState, known?: { g: GitState; repo?: string }): string {
-  const g = known?.g ?? gitStateOrNone(dir);
+/** `repo` may be passed in, looked up once; git state is always read now, so the report notes a moved HEAD. */
+function writeReport(dir: string, run: Run, state: PageState, known?: { repo?: string }): string {
+  const g = gitStateOrNone(dir);
   const repo = known ? known.repo : repoOf(dir);
   const md = reportMarkdown(buildReport(run, state, g.commit, g.dirty, { repo }));
   writeFileSync(join(dir, "report.md"), md);
@@ -755,6 +756,7 @@ async function serveRun(dir: string, args: Args, agent: string, servingFile: str
     open: !args.flags["no-open"],
     timeoutHours: Number(str(args, "timeout-hours") ?? 12),
     banner: [`Report: ${join(dir, "report.md")}`],
+    restart: restartCommand(resolve(dir), ["--agent", agent]),
     onListen: (url) => {
       const prior = readServing(servingFile);
       const info: Serving = { pid: process.pid, url, started_at: prior?.started_at ?? new Date().toISOString() };
@@ -766,11 +768,12 @@ async function serveRun(dir: string, args: Args, agent: string, servingFile: str
       const byId = pageStateForRun(fresh, state);
       writeFileSync(join(dir, "page-state.json"), JSON.stringify({ ...byId }, null, 2));
       if (finished) writeFileSync(join(dir, "finished"), new Date().toISOString() + "\n");
-      writeReport(dir, fresh, byId, { g, repo });
+      writeReport(dir, fresh, byId, { repo });
       if (finished) saveOrWarn(dir);
     },
   });
-  console.log(serveSummary(how, buildReport(current(), readState(dir, run), g.commit, g.dirty).counts, join(dir, "report.md")));
+  const end = gitStateOrNone(dir);
+  console.log(serveSummary(how, buildReport(current(), readState(dir, run), end.commit, end.dirty).counts, join(dir, "report.md")));
   return 0;
 }
 

@@ -1,8 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { connect, createServer } from "node:net";
-import { type Checklist, keyId } from "./checklist.ts";
-import { preferredPort, servePage } from "./server.ts";
+import { type Checklist, keyId, renderHtml } from "./checklist.ts";
+import { preferredPort, servePage, shellWord } from "./server.ts";
 
 const list = (key?: string, home?: string): Checklist => ({
   title: "Server test",
@@ -141,4 +141,15 @@ test("a save from another checklist's page is refused with 409 and changes nothi
   await s.finish();
   const { state } = await s.ended;
   assert.deepEqual(state, { a: { done: true } });
+});
+
+test("shellWord quotes only when needed", () => {
+  assert.equal(shellWord("/a/b-c.ts"), "/a/b-c.ts");
+  assert.equal(shellWord("/my runs/it's"), `'/my runs/it'\\''s'`);
+});
+
+test("the stopped banner shows the restart command, escaped, with a copy button", () => {
+  const html = renderHtml({ title: "T", intro: [], sections: [] }, { served: true, agent: "Claude", restart: "node /x/cli.ts serve '/a <b>'" });
+  assert.match(html, /Ask Claude to run <code id="restart-cmd">node \/x\/cli\.ts serve '\/a &lt;b&gt;'<\/code> <button type="button" class="copy-cmd">copy<\/button> then reload this page/);
+  assert.doesNotMatch(renderHtml({ title: "T", intro: [], sections: [] }, { served: true }), /id="restart-cmd"/);
 });

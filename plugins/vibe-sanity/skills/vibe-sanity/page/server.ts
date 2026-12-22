@@ -11,6 +11,16 @@ import { extname } from "node:path";
 import { type Checklist, keyId, mediaPaths, mediaRoute, type PageState, parsePageState, renderHtml } from "./checklist.ts";
 import { requestAllowed } from "./guard.ts";
 
+/** A shell word: as is when it is plain, else single-quoted. */
+export function shellWord(s: string): string {
+  return /^[\w@%+=:,./-]+$/.test(s) ? s : `'${s.replace(/'/g, "'\\''")}'`;
+}
+
+/** The command line that runs this CLI's serve again for a target. */
+export function restartCommand(target: string, extra: string[] = []): string {
+  return ["node", process.argv[1] ?? "cli.ts", "serve", target, ...extra].map(shellWord).join(" ");
+}
+
 export function openInBrowser(target: string): void {
   const cmd = process.platform === "darwin" ? "open" : process.platform === "win32" ? "explorer" : "xdg-open";
   spawn(cmd, [target], { detached: true, stdio: "ignore" }).on("error", () => {}).unref();
@@ -87,6 +97,8 @@ export interface ServeOptions {
   timeoutMs?: number;
   /** Printed once the server is listening, after the URL. */
   banner?: string[];
+  /** The command that serves this checklist again, shown on the page once the server stops. */
+  restart?: string;
   /** Called with the URL once the server is listening. */
   onListen?: (url: string) => void;
 }
@@ -149,7 +161,7 @@ export async function servePage(opts: ServeOptions): Promise<{ how: "done" | "ti
   let html = "";
   const build = (list: Checklist) => {
     recordings = mediaPaths(list);
-    html = renderHtml(list, { served: true, agent: opts.agent, media: (p) => mediaRoute(recordings, p) });
+    html = renderHtml(list, { served: true, agent: opts.agent, restart: opts.restart, media: (p) => mediaRoute(recordings, p) });
   };
   build(opts.list);
   let state = opts.initial;

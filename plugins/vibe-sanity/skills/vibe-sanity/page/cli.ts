@@ -61,7 +61,7 @@ import {
   parseArgs,
 } from "./commands.ts";
 import { cmdShare } from "./share.ts";
-import { openInBrowser, servePage } from "./server.ts";
+import { openInBrowser, restartCommand, servePage } from "./server.ts";
 
 const VALUED = ["results", "port", "agent", "output", "timeout-hours", "title", "repo", "note", "item", "kind", "summary", "path", "text", "origin", "pr", "id", "section", "surface", "since"];
 
@@ -81,11 +81,10 @@ const agent = (typeof args.flags.agent === "string" && args.flags.agent) || (pro
 /** A markdown checklist with the agent's results attached. */
 async function loadChecklist(source: string): Promise<Checklist> {
   const list = parseChecklist(await readFile(source, "utf8"));
-  // The file's path for the port; with its creation time for the browser copy,
-  // so a new file at the same path starts clean.
-  const info = await stat(source);
+  // The file's path, for both the port and the browser copy: editors that
+  // save by replacing the file change its times, which would drop the copy.
   list.home = resolve(source);
-  list.key = `${list.home}#${info.birthtimeMs || info.mtimeMs}`;
+  list.key = list.home;
   const resultsArg = args.flags.results;
   if (typeof resultsArg === "string") {
     const resultsFile = resolve(resultsArg);
@@ -134,6 +133,7 @@ async function serveMarkdown(source: string): Promise<number> {
     open: !args.flags["no-open"],
     timeoutHours: Number(args.flags["timeout-hours"] ?? 12),
     banner: [`Results: ${markdownPath}`],
+    restart: restartCommand(resolve(source), ["--agent", agent]),
     save: async (state, finished) => {
       const sum = summarize(list, state, agent);
       await writeFile(resultsPath, JSON.stringify({ ...sum, finished, updatedAt: new Date().toISOString(), state }, null, 2));
