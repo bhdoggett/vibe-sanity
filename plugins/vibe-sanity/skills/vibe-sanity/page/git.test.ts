@@ -100,7 +100,7 @@ test("resolveRef, commitExists, commitDate", () => {
   assert.equal(resolveRef(root, "HEAD"), a);
   assert.equal(commitExists(root, a), true);
   assert.equal(commitExists(root, "0".repeat(40)), false);
-  assert.match(commitDate(root, a), /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d$/);
+  assert.match(commitDate(root, a), /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(Z|[+-]\d\d:\d\d)$/);
 });
 
 test("isAncestor", () => {
