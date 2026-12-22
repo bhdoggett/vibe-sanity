@@ -206,8 +206,8 @@ test("renderHtml: every test has a problem button; only the served page saves to
   assertStringIncludes(file, "const SERVED = false;");
   assertEquals(file.includes('id="finish"'), false);
   assertStringIncludes(served, "const SERVED = true;");
-  assertStringIncludes(served, "Done — send to Claude");
-  assertStringIncludes(renderHtml(list, { served: true, agent: "Codex" }), "Done — send to Codex");
+  assertStringIncludes(served, "Send to Claude<kbd");
+  assertStringIncludes(renderHtml(list, { served: true, agent: "Codex" }), "Send to Codex<kbd");
 });
 
 test("renderHtml: a note box marked hidden stays hidden, whatever display it has", () => {
@@ -352,4 +352,10 @@ test("renderHtml: a section's count leaves out unticked after-release checks, as
   const served = renderHtml(parseChecklist("# T\n## A\n- a\n"), { served: true });
   assertStringIncludes(served, "const LATER = OPEN + '[data-agent=\"after_release\"]';");
   assertStringIncludes(served, "const all = s.querySelectorAll('li[data-id]').length - s.querySelectorAll(LATER).length;");
+});
+
+test("renderHtml: the meta line sits above the title, escaped; none without one", () => {
+  const list = { ...parseChecklist("# Lock toggle\n## A\n- a\n"), meta: ["vibe-sanity", "PR 12", "<b>"] };
+  assertStringIncludes(renderHtml(list), '<p class="meta">vibe-sanity<span aria-hidden="true"> / </span>PR 12<span aria-hidden="true"> / </span>&lt;b&gt;</p>');
+  assertEquals(renderHtml(parseChecklist("# T\n## A\n- a\n")).includes('class="meta"'), false);
 });

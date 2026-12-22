@@ -61,6 +61,7 @@ import {
   parseArgs,
 } from "./commands.ts";
 import { cmdShare } from "./share.ts";
+import { gitStateOrNone, pageContext } from "./git.ts";
 import { openInBrowser, restartCommand, servePage } from "./server.ts";
 
 const VALUED = ["results", "port", "agent", "output", "timeout-hours", "title", "repo", "note", "item", "kind", "summary", "path", "text", "origin", "pr", "id", "section", "surface", "since"];
@@ -103,6 +104,9 @@ async function loadChecklist(source: string): Promise<Checklist> {
   if (!list.sections.some((s) => countItems(s.items))) {
     throw new Error(`No checklist items found in ${source}; tests must be "- " bullets`);
   }
+  // The repo the checklist sits in, else the one the command runs from (a checklist in /tmp).
+  const beside = gitStateOrNone(dirname(resolve(source)));
+  list.meta = pageContext(beside.commit === "0000000" ? gitStateOrNone(process.cwd()) : beside);
   return list;
 }
 

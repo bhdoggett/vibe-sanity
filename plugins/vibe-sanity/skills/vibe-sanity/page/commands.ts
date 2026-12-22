@@ -8,7 +8,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, wr
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { keyId, type PageState, parsePageState, parseResults, renderHtml, resolvePath } from "./checklist.ts";
-import { commitExists, type GitState, gitState, gitStateOrNone, isAncestor, pathsDirty, repoName, resolveRef } from "./git.ts";
+import { commitExists, type GitState, gitState, gitStateOrNone, isAncestor, pathsDirty, prNumber, repoName, resolveRef } from "./git.ts";
 import { checkCarried } from "./carry.ts";
 import { buildRelease, findSources } from "./release.ts";
 import { type ReleaseStart, storeFor } from "./history.ts";
@@ -711,6 +711,8 @@ async function serveRun(dir: string, args: Args, agent: string, servingFile: str
   // Looked up once: each save would otherwise spawn git.
   const g = gitStateOrNone(dir);
   const repo = repoOf(dir);
+  // Looked up once, through gh: the line above the title names the PR when there is one.
+  const pr = prNumber(dir, run.branch) ?? undefined;
   // run.json can change while the page is open (a verify round adds items and
   // sets statuses), so every report and page load reads it again when the
   // file changed. While it is mid-edit or invalid, the last valid version stands.
@@ -745,10 +747,10 @@ async function serveRun(dir: string, args: Args, agent: string, servingFile: str
   reread();
   const current = () => reread() ?? run;
   const { how } = await servePage({
-    list: runToChecklist(run, dir, g.commit, { repo }),
+    list: runToChecklist(run, dir, g.commit, { repo, pr }),
     reload: () => {
       const fresh = reread();
-      return fresh ? runToChecklist(fresh, dir, g.commit, { repo }) : null;
+      return fresh ? runToChecklist(fresh, dir, g.commit, { repo, pr }) : null;
     },
     agent,
     initial: readState(dir, run),
@@ -782,7 +784,7 @@ export function cmdRenderRun(args: Args, agent: string): number {
   const run = loadRunChecked(dir);
   const g = gitStateOrNone(dir);
   const output = resolve(str(args, "output") ?? join(dir, "page.html"));
-  writeFileSync(output, renderHtml(runToChecklist(run, dir, g.commit, { repo: repoOf(dir) }), { agent }));
+  writeFileSync(output, renderHtml(runToChecklist(run, dir, g.commit, { repo: repoOf(dir), pr: prNumber(dir, run.branch) ?? undefined }), { agent }));
   console.log(`Wrote ${output}`);
   if (!args.flags["no-open"]) openInBrowser(output);
   return 0;

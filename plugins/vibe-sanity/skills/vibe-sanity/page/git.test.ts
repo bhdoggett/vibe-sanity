@@ -11,6 +11,7 @@ import {
   isAncestor,
   mergeMessages,
   originUrl,
+  pageContext,
   pathsChanged,
   pathsDirty,
   pathsMatchFiles,
@@ -171,4 +172,12 @@ test("repoName: the origin's last path segment without .git, never its credentia
     sh(root, "remote", "set-url", "origin", url);
     assert.doesNotMatch(repoName(root), /SECRET/, url);
   }
+});
+
+test("pageContext: repo, then the branch when no PR is found, then the short commit", () => {
+  const dir = newRepo();
+  sh(dir, "remote", "add", "origin", "https://example.invalid/team/thing.git");
+  const g = { root: dir, branch: "feature-x", commit: "0123456789abcdef", dirty: false };
+  assert.deepEqual(pageContext(g, ["round 2"]), ["thing", "branch feature-x", "0123456", "round 2"]);
+  assert.deepEqual(pageContext({ root: dir, branch: "none", commit: "0000000", dirty: false }), []);
 });

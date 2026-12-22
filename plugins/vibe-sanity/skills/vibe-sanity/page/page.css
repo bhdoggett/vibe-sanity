@@ -1,117 +1,139 @@
 :root {
   color-scheme: light dark;
-  --paper: #f6f7f9;
+  --paper: #f7f8fa;
   --surface: #ffffff;
-  --ink: #172033;
-  --muted: #5b6478;
-  --line: #e2e5eb;
+  --ink: #161a22;
+  --muted: #5d6474;
+  --faint: #8a91a1;
+  --line: #e3e6ec;
+  --hair: #eef0f4;
   --soft: #eef0f4;
-  --done: #17915f;
-  --problem: #d93b3b;
-  --skipped: #b97b06;
-  --covered: #2e6be6;
+  --done: #12945f;
+  --problem: #d6453a;
+  --skipped: #a86e00;
+  --covered: #3b63d8;
   --agent: #6b4fd8;
-  --open: #d5d9e1;
+  --open: #dfe2e8;
+  --ring: #b9c3d9;
+  --on-accent: #ffffff;
+  --shadow: 0 10px 30px rgb(22 26 34 / 12%);
   --radius: 10px;
-  --title-font: ui-rounded, "SF Pro Rounded", system-ui, sans-serif;
+  --sans: system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --paper: #0f1420;
-    --surface: #161c2a;
-    --ink: #e7eaf0;
-    --muted: #98a1b3;
-    --line: #262e40;
-    --soft: #1d2435;
-    --done: #3ccb8b;
-    --problem: #ff6b6b;
-    --skipped: #f0b429;
-    --covered: #6c9cff;
-    --agent: #a28bff;
-    --open: #2c3447;
+    --paper: #12151c;
+    --surface: #1a1e27;
+    --ink: #e6e8ee;
+    --muted: #8c93a3;
+    --faint: #6b7283;
+    --line: #262b36;
+    --hair: #1e222c;
+    --soft: #222734;
+    --done: #5be3a8;
+    --problem: #ff8a7a;
+    --skipped: #e8c26a;
+    --covered: #9db8ff;
+    --agent: #b4a6ff;
+    --open: #2a3040;
+    --ring: #3a4256;
+    --on-accent: #12151c;
+    --shadow: 0 12px 40px rgb(0 0 0 / 45%);
   }
 }
 
 * { box-sizing: border-box; }
-html { scroll-padding-top: 170px; }
+html { scroll-padding: 150px 0 96px; }
 body {
   margin: 0;
   background: var(--paper);
   color: var(--ink);
-  font: 15px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif;
+  font: 15px/1.55 var(--sans);
   -webkit-font-smoothing: antialiased;
 }
 a { color: var(--covered); }
 code {
+  font: 0.87em/1.4 var(--mono);
+  color: var(--ink);
   background: var(--soft);
   padding: 1px 5px;
   border-radius: 5px;
-  font: 0.88em/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+kbd {
+  display: inline-block;
+  min-width: 18px;
+  font: 500 11px/1.5 var(--mono);
+  text-align: center;
+  color: var(--muted);
+  background: var(--soft);
+  border: 1px solid var(--line);
+  border-bottom-width: 2px;
+  border-radius: 5px;
+  padding: 0 5px;
 }
 button {
   font: inherit;
   font-size: 13px;
   color: var(--muted);
   background: none;
-  border: 1px solid var(--line);
+  border: 1px solid transparent;
   border-radius: 7px;
-  padding: 3px 10px;
+  padding: 4px 9px;
   cursor: pointer;
 }
 button:hover { color: var(--ink); background: var(--soft); }
-button:focus-visible, input:focus-visible, textarea:focus-visible, summary:focus-visible {
+button:focus-visible, input:focus-visible, textarea:focus-visible, summary:focus-visible, a:focus-visible {
   outline: 2px solid var(--covered);
   outline-offset: 2px;
 }
 
-/* Header: title, the progress strip, and the tools. */
+/* Header: title and tally, the progress strip, then the quiet tools. */
 header {
   position: sticky;
   top: 0;
   z-index: 2;
-  background: color-mix(in srgb, var(--paper) 88%, transparent);
+  background: color-mix(in srgb, var(--paper) 90%, transparent);
   backdrop-filter: blur(10px);
   border-bottom: 1px solid var(--line);
 }
-.head {
-  max-width: 920px;
-  margin: 0 auto;
-  padding: 18px 24px 12px;
-}
+.head { max-width: 860px; margin: 0 auto; padding: 22px 24px 10px; }
+/* Repo, PR or branch, commit and date, above the title. */
+.meta { margin: 0 0 8px; font: 500 13px var(--mono); color: var(--muted); overflow-wrap: anywhere; }
+.meta span { color: var(--faint); }
 .title-row { display: flex; align-items: baseline; gap: 16px; flex-wrap: wrap; }
 h1 {
   margin: 0;
   flex: 1;
-  font: 700 24px/1.2 var(--title-font);
-  letter-spacing: -0.01em;
+  font: 600 28px/1.2 var(--sans);
+  letter-spacing: -0.02em;
 }
-/* Repo, branch, commit and date, under the title. */
-.meta { margin: 4px 0 0; color: var(--muted); font-size: 13px; }
-.tally { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
-.tally { display: flex; gap: 14px; }
-.tally b { color: var(--ink); font-weight: 600; }
+.tally { display: flex; gap: 14px; font: 13px var(--mono); color: var(--muted); font-variant-numeric: tabular-nums; }
+.tally b { color: var(--ink); font-weight: 500; }
+.tally span:nth-child(1) b { color: var(--done); }
+.tally span:nth-child(2) b { color: var(--problem); }
 
-/* The progress strip: one block per test, a gap between sections. Click a block to go to its test. */
-.strip { display: flex; gap: 10px; margin: 14px 0 6px; }
+/* The progress strip: one thin block per test, a gap between sections. Click a block to go to its test. */
+.strip { display: flex; gap: 8px; margin: 16px 0 2px; }
 .strip .group { display: flex; gap: 2px; flex: var(--n) 1 0; min-width: 0; }
 .strip button {
   flex: 1;
   min-width: 3px;
-  height: 18px;
-  padding: 0;
+  height: 14px;
+  padding: 5px 0;
   border: 0;
-  border-radius: 4px;
-  background: var(--open);
-  transition: background .2s, transform .15s;
+  border-radius: 0;
+  background: var(--open) content-box;
+  transition: background .2s, padding .15s;
 }
-.strip button:hover { transform: scaleY(1.25); }
-.strip button.done { background: var(--done); }
-.strip button.problem { background: var(--problem); }
-.strip button.skipped { background: var(--skipped); }
+.strip button:hover, .strip button:focus-visible { padding: 2px 0; }
+.strip button.done { background-color: var(--done); }
+.strip button.problem { background-color: var(--problem); }
+.strip button.skipped { background-color: var(--skipped); }
 /* Still open, but automated tests cover it: the blue of its "Covered by tests" badge. */
-.strip button.covered { background: color-mix(in srgb, var(--covered) 45%, var(--open)); }
+.strip button.covered { background-color: color-mix(in srgb, var(--covered) 40%, var(--open)); }
 /* Can only be checked once the release is public: muted, and not counted as "to go". */
-.strip button.after-release { background: color-mix(in srgb, var(--muted) 35%, var(--open)); }
+.strip button.after-release { background-color: color-mix(in srgb, var(--muted) 35%, var(--open)); }
 .strip-label {
   height: 18px;
   font-size: 12px;
@@ -121,101 +143,63 @@ h1 {
   text-overflow: ellipsis;
 }
 
-.tools { display: flex; gap: 8px; align-items: center; flex-wrap: nowrap; margin-top: 4px; }
-.tools > button { flex-shrink: 0; }
+.tools { display: flex; gap: 2px; align-items: center; flex-wrap: wrap; margin: 2px -9px 0; }
 .tools .spacer { flex: 1; }
-.toggle[aria-pressed=true] { color: var(--ink); background: var(--soft); border-color: var(--muted); }
-/* Truncated, so a long message never pushes Done onto a row of its own. */
-#saved {
-  font-size: 12px;
-  color: var(--muted);
-  flex: 0 1 auto;
-  min-width: 0;
-  max-width: 24ch;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-#finish {
-  color: var(--surface);
-  background: var(--done);
-  border-color: var(--done);
-  font-weight: 600;
-  padding: 5px 14px;
-}
-#finish:hover { filter: brightness(1.08); }
-#finish:disabled { opacity: .7; cursor: default; }
+.toggle[aria-pressed=true] { color: var(--ink); background: var(--soft); }
 
-main { max-width: 920px; margin: 0 auto; padding: 20px 24px 96px; }
-.intro p { margin: 0 0 8px; color: var(--muted); max-width: 72ch; }
-.not-covered, .retired { margin: 0 0 8px; color: var(--muted); max-width: 72ch; }
-.not-covered summary, .retired summary { cursor: pointer; font-weight: 600; width: fit-content; }
-.not-covered summary .count, .retired summary .count { font-weight: 400; margin-left: 4px; }
+main { max-width: 860px; margin: 0 auto; padding: 22px 24px 120px; }
+.intro p { margin: 0 0 8px; color: var(--muted); max-width: 70ch; }
+.not-covered, .retired { margin: 0 0 8px; color: var(--muted); max-width: 70ch; }
+.not-covered summary, .retired summary { cursor: pointer; font-weight: 500; width: fit-content; }
+.not-covered summary .count, .retired summary .count { margin-left: 4px; }
 .not-covered ul, .retired ul { list-style: disc; margin: 6px 0 0; padding-left: 20px; }
 .not-covered li::before, .retired li::before { content: none; }
 .not-covered li, .retired li { margin: 0 0 4px; }
 
-/* Sections fold shut from their header. */
-section {
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  margin: 16px 0;
-  overflow: hidden;
-}
+/* Sections: a heading row that folds the section shut, then a ruled list. */
+section { margin: 30px 0 0; }
 .section-head {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
   width: 100%;
-  padding: 14px 18px;
+  padding: 8px 10px;
+  margin: 0 0 4px;
   border: 0;
-  border-radius: 0;
-  background: none;
+  border-radius: 8px;
   color: var(--ink);
   text-align: left;
 }
-.section-head:hover { background: var(--soft); }
-.section-head h2 { flex: 1; margin: 0; font: 600 16px/1.3 var(--title-font); }
-.count { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
-.mini { width: 64px; height: 6px; border-radius: 3px; background: var(--open); overflow: hidden; }
+.section-head h2 { flex: 1; margin: 0; font: 600 15px/1.3 var(--sans); }
+.count { font: 12px var(--mono); color: var(--muted); font-variant-numeric: tabular-nums; }
+.mini { width: 48px; height: 3px; border-radius: 2px; background: var(--open); overflow: hidden; }
 .mini i { display: block; height: 100%; width: 0; background: var(--done); transition: width .3s; }
 section.settled .count { color: var(--done); }
 .chev {
-  width: 9px;
-  height: 9px;
+  width: 8px;
+  height: 8px;
   flex: none;
-  border-right: 2px solid currentColor;
-  border-bottom: 2px solid currentColor;
-  color: var(--muted);
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  color: var(--faint);
   transform: rotate(45deg) translate(-2px, -2px);
   transition: transform .2s;
 }
 .folded > .section-head .chev, li.folded > .row .fold .chev { transform: rotate(-45deg); }
-.section-body { padding: 0 18px 12px; border-top: 1px solid var(--line); }
+.section-body { border-top: 1px solid var(--line); }
 section.folded .section-body { display: none; }
-.section-note { margin: 10px 0 4px; color: var(--muted); font-size: 14px; }
+.section-note { margin: 10px 10px 4px; color: var(--muted); font-size: 14px; }
 
-/* Tests. A coloured rail down the left says where each one stands. */
+/* Tests: ruled rows. The current one (keyboard or pointer) lifts onto a panel. */
 ul { list-style: none; margin: 0; padding: 0; }
 ul ul { margin-left: 30px; }
-li { position: relative; }
-li::before {
-  content: "";
-  position: absolute;
-  left: -10px;
-  top: 8px;
-  height: 22px;
-  width: 3px;
-  border-radius: 2px;
-  background: transparent;
-}
-li.done::before { background: var(--done); }
-li.problem::before { background: var(--problem); }
-li.skipped::before { background: var(--skipped); }
+.section-body > ul > li { border-bottom: 1px solid var(--hair); }
+li { position: relative; border-radius: var(--radius); }
+li.current { background: var(--surface); box-shadow: inset 0 0 0 1px var(--ring); }
+li.current > ul { background: var(--paper); border-radius: 0 0 var(--radius) var(--radius); }
 li.folded > ul { display: none; }
 
-.row { display: flex; align-items: flex-start; gap: 6px; padding: 6px 0; }
+.row { display: flex; align-items: flex-start; gap: 6px; padding: 10px 10px 10px 4px; }
 .fold {
   border: 0;
   padding: 0;
@@ -226,55 +210,69 @@ li.folded > ul { display: none; }
   flex: none;
 }
 .fold-spacer { width: 20px; flex: none; }
-label { display: flex; gap: 10px; align-items: flex-start; flex: 1; cursor: pointer; min-width: 0; }
+label { display: flex; gap: 12px; align-items: flex-start; flex: 1; cursor: pointer; min-width: 0; }
 label span { padding-top: 1px; overflow-wrap: anywhere; }
-.steps { color: var(--muted); font-size: 12px; margin-left: 8px; white-space: nowrap; }
+.steps { color: var(--faint); font-size: 13px; margin-left: 8px; white-space: nowrap; }
 /* A run's steps: how to do the check, not checks of their own. */
-ol.how { margin: -2px 0 8px 56px; padding-left: 18px; font-size: 13px; color: var(--muted); }
+ol.how { margin: -4px 0 10px 58px; padding-left: 18px; font-size: 13px; color: var(--muted); }
 ol.how li { margin: 2px 0; }
 
 /* A round box: empty, a tick, a bang for a problem, a dash for skipped. */
 input[type=checkbox] {
   appearance: none;
   flex: none;
-  width: 20px;
-  height: 20px;
-  margin: 1px 0 0;
-  border: 2px solid var(--open);
+  width: 18px;
+  height: 18px;
+  margin: 2px 0 0;
+  border: 0;
   border-radius: 50%;
-  background: var(--surface);
+  box-shadow: inset 0 0 0 1.5px var(--ring);
+  background: transparent;
   display: grid;
   place-items: center;
   cursor: pointer;
-  transition: background .15s, border-color .15s;
+  transition: background .15s, box-shadow .15s;
 }
-input[type=checkbox]:hover { border-color: var(--muted); }
-input[type=checkbox]::after { font: 700 12px/1 system-ui, sans-serif; color: #fff; }
-li.done > .row input { background: var(--done); border-color: var(--done); }
+input[type=checkbox]:hover { box-shadow: inset 0 0 0 1.5px var(--muted); }
+input[type=checkbox]::after { font: 700 11px/1 var(--sans); color: var(--on-accent); }
+li.done > .row input { background: var(--done); box-shadow: none; }
 li.done > .row input::after { content: "\2713"; }
-li.problem > .row input { background: var(--problem); border-color: var(--problem); }
-li.problem > .row input::after { content: "!"; }
-li.skipped > .row input { background: var(--skipped); border-color: var(--skipped); }
+li.problem > .row input { background: var(--problem); box-shadow: none; }
+li.problem > .row input::after { content: "!"; font-size: 12px; }
+li.skipped > .row input { background: var(--skipped); box-shadow: none; }
 li.skipped > .row input::after { content: "\2013"; }
 li.done > .row label span { color: var(--muted); }
 li.skipped > .row label span { color: var(--muted); font-style: italic; }
-li.problem > .row label span { color: var(--problem); }
+li.problem > .row label span { color: var(--ink); }
 
-.actions { display: flex; gap: 4px; flex: none; opacity: 0; transition: opacity .15s; }
-li:hover > .row .actions, li:focus-within > .row .actions, .actions .on { opacity: 1; }
+/* Problem, Skip, Note: shown on the current test, on hover, and while one is on. */
+.actions { display: flex; gap: 2px; flex: none; opacity: 0; transition: opacity .15s; }
+li:hover > .row .actions, li.current > .row .actions, li:focus-within > .row .actions { opacity: 1; }
 @media (hover: none) { .actions { opacity: 1; } }
 .actions button { font-size: 12px; padding: 2px 8px; }
-li.problem > .row .problem-toggle { opacity: 1; color: #fff; background: var(--problem); border-color: var(--problem); }
-li.skipped > .row .skip-toggle { opacity: 1; color: var(--ink); background: var(--soft); }
-.note-toggle.has-note { color: var(--ink); border-color: var(--muted); }
+/* On the current test each action names its key. */
+li.current > .row .actions button[data-key]::after {
+  content: attr(data-key);
+  margin-left: 6px;
+  font: 500 10px/1.4 var(--mono);
+  color: var(--faint);
+  border: 1px solid var(--line);
+  border-bottom-width: 2px;
+  border-radius: 4px;
+  padding: 0 4px;
+}
+li.problem > .row .problem-toggle { color: var(--on-accent); background: var(--problem); }
+li.problem > .row .problem-toggle::after { color: var(--on-accent) !important; border-color: transparent !important; }
+li.skipped > .row .skip-toggle { color: var(--ink); background: var(--soft); }
+.note-toggle.has-note { color: var(--ink); background: var(--soft); }
 li.problem > .row .actions, li.skipped > .row .actions, li .actions:has(.has-note) { opacity: 1; }
 
 /* An empty note stays shut until asked for; display:block would override hidden. */
 textarea.note[hidden] { display: none; }
 textarea.note {
   display: block;
-  width: calc(100% - 56px);
-  margin: 0 0 8px 56px;
+  width: calc(100% - 68px);
+  margin: 0 0 12px 58px;
   min-height: 56px;
   padding: 8px 10px;
   background: var(--paper);
@@ -286,19 +284,15 @@ textarea.note {
   resize: vertical;
 }
 
-/* What the agent did: a badge and its note, then evidence and the recording, each on its own row and folding open. */
-.agent { margin: -2px 0 8px 56px; font-size: 13px; color: var(--muted); }
+/* What the agent did: a status in mono, its note, then evidence and the recording, each folding open. */
+.agent { margin: -6px 10px 10px 58px; font-size: 13px; color: var(--muted); }
 .agent .badge {
   display: inline-block;
-  font-size: 11px;
-  font-weight: 600;
-  border-radius: 999px;
-  padding: 1px 8px;
-  margin-right: 4px;
+  font: 500 12px var(--mono);
+  margin-right: 6px;
   color: var(--tone);
-  background: color-mix(in srgb, var(--tone) 14%, transparent);
 }
-.agent .badge-carried { --tone: var(--muted); }
+.agent .badge-carried { --tone: var(--faint); }
 .agent-pass { --tone: var(--agent); }
 .agent-fail { --tone: var(--problem); }
 .agent-skip { --tone: var(--muted); }
@@ -306,23 +300,23 @@ textarea.note {
 .agent-needs_human { --tone: var(--covered); }
 .agent-blocked { --tone: var(--skipped); }
 .agent-after_release { --tone: var(--muted); }
-/* Evidence and the recording each get a row of their own under the note. */
 .agent details { display: block; margin: 4px 0 0; }
 .agent details[open] { margin: 6px 0 0; }
-.agent summary { cursor: pointer; color: var(--covered); font-size: 12px; list-style: none; }
+.agent summary { cursor: pointer; color: var(--covered); font-size: 12px; list-style: none; width: fit-content; }
 .agent summary::-webkit-details-marker { display: none; }
 .agent summary::before { content: "\25B8 "; }
 .agent details[open] > summary::before { content: "\25BE "; }
 .agent pre {
   background: var(--paper);
   border: 1px solid var(--line);
-  padding: 10px 12px;
+  padding: 12px 14px;
   border-radius: 8px;
-  font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+  font: 12px/1.65 var(--mono);
   white-space: pre-wrap;
   margin: 6px 0;
   color: var(--ink);
 }
+li.current .agent pre { background: var(--paper); }
 .agent img, .agent video {
   display: block;
   max-width: 100%;
@@ -331,13 +325,49 @@ textarea.note {
   border-radius: 8px;
 }
 .media-link { margin: 4px 0; font-size: 12px; }
-.copy-media { font-size: 11px; padding: 0 8px; margin-left: 6px; }
+.copy-media { font-size: 11px; padding: 0 8px; margin-left: 6px; border-color: var(--line); }
+
+/* The dock: keys on the left, then the save state and Send. */
+.dock {
+  position: fixed;
+  left: 50%;
+  bottom: 22px;
+  z-index: 3;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  max-width: calc(100vw - 32px);
+  padding: 8px 8px 8px 16px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: var(--shadow);
+  font-size: 13px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.dock:not(:has(#finish)) { padding-right: 16px; }
+.keys { display: flex; gap: 14px; }
+.keys kbd + kbd { margin-left: 2px; }
+/* Truncated, so a long message never pushes Send onto a row of its own. */
+#saved { font-size: 12px; color: var(--faint); min-width: 0; max-width: 24ch; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#finish {
+  color: var(--on-accent);
+  background: var(--done);
+  font-weight: 600;
+  padding: 7px 12px;
+  border-radius: 8px;
+}
+#finish:hover { filter: brightness(1.08); }
+#finish:disabled { opacity: .7; cursor: default; }
+#finish kbd { margin-left: 6px; color: inherit; background: transparent; border-color: color-mix(in srgb, var(--on-accent) 35%, transparent); }
 
 /* A test reached from the progress strip glows for a moment. */
 li.flash > .row { animation: flash 1.6s ease-out; border-radius: 8px; }
 @keyframes flash {
-  0%, 30% { background: color-mix(in srgb, var(--covered) 18%, transparent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--covered) 50%, transparent); }
-  100% { background: transparent; box-shadow: 0 0 0 2px transparent; }
+  0%, 30% { background: color-mix(in srgb, var(--covered) 16%, transparent); }
+  100% { background: transparent; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition: none !important; animation-duration: 0.01ms !important; }
@@ -348,29 +378,33 @@ li.flash > .row { animation: flash 1.6s ease-out; border-radius: 8px; }
 @media (max-width: 600px) {
   /* A tall header would cover half a phone screen, so it scrolls away. */
   header { position: static; }
-  html { scroll-padding-top: 0; }
+  html { scroll-padding: 0 0 80px; }
   .head, main { padding-left: 14px; padding-right: 14px; }
-  .tools { flex-wrap: wrap; }
-  h1 { font-size: 20px; }
+  h1 { font-size: 22px; }
   /* No room beside the test: its actions open below it once it is tapped. */
   .row { flex-wrap: wrap; }
-  .actions { display: none; width: 100%; padding-left: 56px; opacity: 1; }
-  li:focus-within > .row .actions, li.problem > .row .actions, li.skipped > .row .actions,
-  li .actions:has(.has-note) { display: flex; }
+  .actions { display: none; width: 100%; padding-left: 38px; opacity: 1; }
+  li.current > .row .actions, li:focus-within > .row .actions, li.problem > .row .actions,
+  li.skipped > .row .actions, li .actions:has(.has-note) { display: flex; }
   .agent, textarea.note { margin-left: 30px; width: calc(100% - 30px); }
+  ol.how { margin-left: 30px; }
+  /* No keyboard here: the dock is just the send bar, full width. */
+  .keys { display: none; }
+  .dock { left: 0; right: 0; bottom: 0; transform: none; max-width: none; border-radius: 0; border-width: 1px 0 0; justify-content: flex-end; }
 }
+@media (hover: none) { .keys { display: none; } }
 
 /* Served only: the first thing in the sticky header, so it pushes the title down and stays in view. */
 .banner {
   padding: 10px 24px;
   text-align: center;
   font-weight: 600;
-  color: var(--surface);
+  color: var(--on-accent);
 }
 .banner[hidden] { display: none; }
-.banner code { background: color-mix(in srgb, var(--surface) 25%, transparent); color: inherit; }
-.banner button { color: inherit; border-color: currentColor; background: color-mix(in srgb, var(--surface) 25%, transparent); font-size: 13px; padding: 1px 8px; }
-.banner button:hover { color: inherit; background: color-mix(in srgb, var(--surface) 45%, transparent); }
+.banner code { background: color-mix(in srgb, var(--on-accent) 25%, transparent); color: inherit; }
+.banner button { color: inherit; border-color: currentColor; background: color-mix(in srgb, var(--on-accent) 25%, transparent); font-size: 13px; padding: 1px 8px; }
+.banner button:hover { color: inherit; background: color-mix(in srgb, var(--on-accent) 45%, transparent); }
 .banner-stopped { background: var(--problem); font-size: 16px; padding: 16px 24px; }
 /* Softer: the server is still there, and any change on the page keeps it running. */
 .banner-expiring {

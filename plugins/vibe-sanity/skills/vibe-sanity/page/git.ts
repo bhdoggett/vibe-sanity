@@ -145,3 +145,25 @@ export function repoName(root: string): string {
   }
   return name || basename(root);
 }
+
+/**
+ * The open PR for a branch, through the GitHub CLI. Null when gh is missing,
+ * not signed in, slow, or finds none: the page then names the branch instead.
+ */
+export function prNumber(root: string, branch: string): number | null {
+  if (!branch || branch === "detached" || branch === "none") return null;
+  const r = spawnSync("gh", ["pr", "view", branch, "--json", "number", "--jq", ".number"], {
+    cwd: root,
+    encoding: "utf8",
+    timeout: 5000,
+  });
+  const n = r.status === 0 ? Number(r.stdout.trim()) : NaN;
+  return Number.isInteger(n) && n > 0 ? n : null;
+}
+
+/** Where a checklist's checks come from, for the line above its title: repo, PR or branch, commit. */
+export function pageContext(g: GitState, extra: string[] = []): string[] {
+  if (g.commit === "0000000") return extra;
+  const pr = prNumber(g.root, g.branch);
+  return [repoName(g.root), pr ? `PR ${pr}` : `branch ${g.branch}`, g.commit.slice(0, 7), ...extra];
+}

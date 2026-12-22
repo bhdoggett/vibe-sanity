@@ -352,14 +352,15 @@ function isCarriedTick(it: RunItem): boolean {
   return !!it.carried && it.evidence.some((e) => e.kind === "person");
 }
 
-/** The details under the page's title: repo, branch, commit, date, and the release's start. */
-function runMeta(run: Run, repo?: string): string[] {
+/** The details above the page's title: repo, PR or branch, commit, date, the release's start, and the round when there were several. */
+function runMeta(run: Run, repo?: string, pr?: number): string[] {
   return [
     ...(repo ? [repo] : []),
-    `branch ${run.branch}`,
+    pr ? `PR ${pr}` : `branch ${run.branch}`,
     `${run.commit.slice(0, 7)}${run.dirty ? " + uncommitted changes" : ""}`,
     ...(run.created_at ? [run.created_at.slice(0, 10)] : []),
     ...(run.since ? [`since ${run.since}`] : []),
+    ...(run.rounds && run.rounds > 1 ? [`round ${run.rounds}`] : []),
   ];
 }
 
@@ -394,12 +395,12 @@ export function runKey(dir: string, run: Pick<Run, "created_at">): string {
 }
 
 /** The run as the page's checklist, with each item's status as its agent result. */
-export function runToChecklist(run: Run, dir: string, head: string, opts: { repo?: string } = {}): Checklist {
+export function runToChecklist(run: Run, dir: string, head: string, opts: { repo?: string; pr?: number } = {}): Checklist {
   return {
     title: run.title,
     key: runKey(dir, run),
     home: resolve(dir),
-    meta: runMeta(run, opts.repo),
+    meta: runMeta(run, opts.repo, opts.pr),
     ...(opts.repo ? { repo: opts.repo } : {}),
     intro: [
       ...(run.intro ? [run.intro] : []),

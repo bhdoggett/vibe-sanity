@@ -35,7 +35,7 @@
  *
  * `serve` serves the same page from a local server instead of a file. Every
  * tick and note is saved to a results file (JSON and markdown) next to the
- * checklist as it changes, so Claude can read them, and "Done — send to
+ * checklist as it changes, so Claude can read them, and "Send to
  * Claude" ends the method, so a run in the background reports back by itself.
  */
 import { createHash } from "node:crypto";
@@ -94,7 +94,7 @@ export interface Checklist {
   key?: string;
   /** The run folder's or file's absolute path: the server's preferred port comes from it. */
   home?: string;
-  /** Details shown in one muted line under the title: repo, branch, commit, date. */
+  /** Details in one muted line above the title: repo, PR or branch, commit, date. Empty for a file outside a repo. */
   meta?: string[];
   /** The repo's name, added to the browser tab's title. */
   repo?: string;
@@ -446,9 +446,9 @@ function renderItems(items: Item[], prefix: string, ctx: RenderContext, depth = 
     ${fold}
     <label><input type="checkbox"><span>${inline(item.text)}${steps}</span></label>
     <div class="actions">
-      <button type="button" class="problem-toggle" title="Tested, and something is wrong: say what in the note">Problem</button>
-      <button type="button" class="skip-toggle" title="Not tested, on purpose">Skip</button>
-      <button type="button" class="note-toggle" title="Add a note">Note</button>
+      <button type="button" class="problem-toggle" data-key="!" aria-keyshortcuts="Shift+1" title="Tested, and something is wrong: say what in the note">Problem</button>
+      <button type="button" class="skip-toggle" data-key="s" aria-keyshortcuts="s" title="Not tested, on purpose">Skip</button>
+      <button type="button" class="note-toggle" data-key="n" aria-keyshortcuts="n" title="Add a note">Note</button>
     </div>
   </div>
   ${a ? renderAgent(a, ctx) : ""}
@@ -481,7 +481,7 @@ function renderRetired(items: { text: string; reason: string }[]): string {
 
 /**
  * The page. `served` is for `serve`: the page then loads and saves its state
- * through the local server, and offers "Done — send to <agent>".
+ * through the local server, and offers "Send to <agent>" in the dock.
  */
 export function renderHtml(
   list: Checklist,
@@ -531,11 +531,11 @@ ${served ? `<div class="banner banner-stopped" id="server-stopped" role="alert" 
 }</div>
 <div class="banner banner-expiring" id="server-expiring" role="status" hidden></div>` : ""}
   <div class="head">
+    ${list.meta?.length ? `<p class="meta">${list.meta.map(escapeHtml).join('<span aria-hidden="true"> / </span>')}</p>` : ""}
     <div class="title-row">
       <h1>${inline(list.title)}</h1>
       <span class="tally" id="summary"></span>
     </div>
-    ${list.meta?.length ? `<p class="meta">${list.meta.map(escapeHtml).join(" · ")}</p>` : ""}
     <div class="strip" id="progress" role="group" aria-label="Progress: one block per test, select one to go to it"></div>
     <div class="strip-label" id="strip-label"></div>
     <div class="tools">
@@ -545,7 +545,6 @@ ${served ? `<div class="banner banner-stopped" id="server-stopped" role="alert" 
       <span class="spacer"></span>
       <button type="button" id="copy">Copy results</button>
       <button type="button" id="reset">Reset</button>
-      ${served ? `<span id="saved"></span><button type="button" id="finish">Done — send to ${agent}</button>` : ""}
     </div>
   </div>
 </header>
@@ -555,6 +554,20 @@ ${intro}
 </div>
 ${sections}
 </main>
+<footer class="dock">
+  <span class="keys" aria-hidden="true">
+    <span><kbd>j</kbd><kbd>k</kbd> move</span>
+    <span><kbd>x</kbd> done</span>
+    <span><kbd>f</kbd> fold section</span>
+    <span><kbd>h</kbd> hide done</span>
+    <span><kbd>c</kbd> copy results</span>
+  </span>
+  ${
+    served
+      ? `<span id="saved"></span><button type="button" id="finish" aria-keyshortcuts="Meta+Enter Control+Enter">Send to ${agent}<kbd aria-hidden="true">⌘↵</kbd></button>`
+      : ""
+  }
+</footer>
 <script>
 (async () => {
   const KEY = 'vibe-sanity:' + ${JSON.stringify(list.key ?? list.title)};
@@ -878,6 +891,66 @@ ${sections}
     const r = await fetch(b.dataset.src, { method: 'POST' }).catch(() => null);
     b.textContent = r && r.ok ? 'Copied: paste it' : r && r.status === 501 ? 'Copy works on macOS only' : 'Copy failed';
     setTimeout(() => (b.textContent = 'copy'), 3000);
+  });
+
+  // The current test: where the keys act. j and k move it; a click or focus inside a test sets it.
+  let current = null;
+  const setCurrent = (li, scroll) => {
+    if (current === li) return;
+    if (current) current.classList.remove('current');
+    current = li;
+    if (!li) return;
+    li.classList.add('current');
+    if (scroll) li.scrollIntoView({ block: 'nearest' });
+  };
+  // Tests on screen: not hidden by a filter and not inside a folded section or test.
+  const visible = () => items.filter((li) => li.offsetParent !== null);
+  const step = (dir) => {
+    const vis = visible();
+    if (!vis.length) return;
+    const at = current ? items.indexOf(current) : (dir > 0 ? -1 : items.length);
+    const next = dir > 0
+      ? vis.find((li) => items.indexOf(li) > at) || vis[vis.length - 1]
+      : [...vis].reverse().find((li) => items.indexOf(li) < at) || vis[0];
+    setCurrent(next, true);
+  };
+  for (const kind of ['pointerdown', 'focusin']) {
+    document.addEventListener(kind, (e) => {
+      const li = e.target.closest && e.target.closest('li[data-id]');
+      if (li) setCurrent(li);
+    });
+  }
+  document.addEventListener('keydown', (e) => {
+    const t = e.target;
+    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+      const f = document.getElementById('finish');
+      if (f && !f.disabled) { e.preventDefault(); f.click(); }
+      return;
+    }
+    // Typing in a note: the keys are text. Escape leaves the note.
+    if (t.matches('textarea, input:not([type=checkbox]), [contenteditable]')) {
+      if (e.key === 'Escape') t.blur();
+      return;
+    }
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    const act = (sel) => { const b = current && current.querySelector(':scope > .row ' + sel); if (b) b.click(); };
+    const keys = {
+      j: () => step(1),
+      k: () => step(-1),
+      x: () => act('input'),
+      '!': () => act('.problem-toggle'),
+      s: () => act('.skip-toggle'),
+      n: () => act('.note-toggle'),
+      e: () => { const d = current && current.querySelector(':scope > .agent details'); if (d) d.open = !d.open; },
+      f: () => { const s = current && current.closest('section'); if (s) s.querySelector(':scope > .section-head').click(); },
+      h: () => hideButtons.done.click(),
+      c: () => document.getElementById('copy').click(),
+      Escape: () => setCurrent(null),
+    };
+    const fn = keys[e.key];
+    if (!fn) return;
+    e.preventDefault();
+    fn();
   });
 
   if (SERVED) {

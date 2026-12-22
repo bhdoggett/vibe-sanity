@@ -505,8 +505,9 @@ test("report and render name the repo: the folder name when there is no origin",
   assert.ok(readFileSync(join(dir, "report.md"), "utf8").includes(`(branch \`feature/lock\`) in ${name}.`));
   assert.equal(cli(repo, {}, "render", dir, "--no-open").code, 0);
   const html = readFileSync(join(dir, "page.html"), "utf8");
+  const SEP = '<span aria-hidden="true"> / </span>';
   assert.ok(html.includes(`<title>Lock toggle · ${name}</title>`));
-  assert.match(html, new RegExp(`<p class="meta">${name} · branch feature/lock · [0-9a-f]{7} · \\d{4}-\\d{2}-\\d{2}</p>`));
+  assert.match(html, new RegExp(`<p class="meta">${name}${SEP}branch feature/lock${SEP}[0-9a-f]{7}${SEP}\\d{4}-\\d{2}-\\d{2}</p>`));
 });
 
 test("serve migrates positional page-state.json to item ids, and ticks follow their item", async () => {
