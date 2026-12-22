@@ -21,7 +21,9 @@ check with evidence, and says plainly what nobody checked.
    sets statuses, can't edit the list or fix code, and can add **Found while
    verifying** items. The implementer fixes failures; the verifier rechecks.
 4. **You** open a local page, tick what only a person can judge, and press
-   **Done**. Your tick counts as evidence.
+   **Done**. Your tick counts as evidence. A run keeps the same URL each time
+   it is served; the page warns before the server stops, and keeps your ticks
+   in the browser if it has, to save when you serve it again.
 5. **The report:** one page, readable in a minute. Failed first, then what
    needs a person, what passed and with what evidence, what wasn't covered,
    what was skipped.
@@ -137,6 +139,11 @@ Bitbucket Cloud, set your email in `VIBE_SANITY_BITBUCKET_EMAIL`,
 `BITBUCKET_EMAIL` or `BB_EMAIL`, and an API token (read access to pull
 requests and repositories only) in `VIBE_SANITY_BITBUCKET_TOKEN`,
 `BITBUCKET_API_TOKEN` or the macOS keychain item `bitbucket-api-token`.
+
+Checks that can only run once the release is public (auto-update from the
+last version, public download links, store listings) get the status
+`after_release`. They are listed apart, outside the go/no-go; after
+publishing, serve the run again, tick them, and run `report`.
 
 ## Trust limits and privacy
 

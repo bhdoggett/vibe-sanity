@@ -468,3 +468,13 @@ test("report: names the repo when it is known", () => {
   assert.match(reportMarkdown(buildReport(run, {}, C1, false, { repo: "widget" })), /^Run on `1111111` \(branch `feature`\) in widget\. /m);
   assert.match(reportMarkdown(buildReport(run, {}, C1, false)), /^Run on `1111111` \(branch `feature`\)\. /m);
 });
+
+test("docs: SKILL.md names every run status, and the README the after-release checks and how serve keeps work", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { STATUSES } = await import("./run.ts");
+  const skill = readFileSync(new URL("../SKILL.md", import.meta.url), "utf8");
+  for (const s of STATUSES) assert.ok(skill.includes(`\`${s}\``), `SKILL.md names ${s}`);
+  const readme = readFileSync(new URL("../../../../../README.md", import.meta.url), "utf8");
+  assert.match(readme, /`after_release`/);
+  assert.match(readme, /same URL/);
+});
