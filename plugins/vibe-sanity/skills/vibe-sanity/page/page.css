@@ -358,6 +358,9 @@ li.current .agent pre { background: var(--paper); }
 }
 .dock:not(:has(#finish)) { padding-right: 16px; }
 .keys { display: flex; gap: 14px; }
+/* Narrower windows keep fewer hints, so Send always fits. */
+@media (max-width: 900px) { .keys > span:nth-child(n+4) { display: none; } }
+@media (max-width: 720px) { .keys > span:nth-child(n+2) { display: none; } }
 .keys kbd + kbd { margin-left: 2px; }
 /* Truncated, so a long message never pushes Send onto a row of its own. */
 #saved { font-size: 12px; color: var(--faint); min-width: 0; max-width: 24ch; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

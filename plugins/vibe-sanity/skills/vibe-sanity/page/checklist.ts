@@ -901,7 +901,7 @@ ${sections}
     current = li;
     if (!li) return;
     li.classList.add('current');
-    if (scroll) li.scrollIntoView({ block: 'nearest' });
+    if (scroll) { fitScrollPadding(); li.scrollIntoView({ block: 'nearest' }); }
   };
   // Tests on screen: not hidden by a filter and not inside a folded section or test.
   const visible = () => items.filter((li) => li.offsetParent !== null);
@@ -923,6 +923,8 @@ ${sections}
   };
   fitScrollPadding();
   addEventListener('resize', fitScrollPadding);
+  // The header grows after load (the tally, a wrapped title), so follow its size, not only the window's.
+  if (window.ResizeObserver) new ResizeObserver(fitScrollPadding).observe(headerEl);
   const step = (dir) => {
     const vis = visible();
     if (!vis.length) return;
@@ -971,8 +973,13 @@ ${sections}
       const li = current;
       const b = li.querySelector(':scope > .row ' + sel);
       if (b) b.click();
-      // A filter hid it: the next test on screen takes over.
-      if (li.offsetParent === null) step(1);
+      // A filter hid it: the next test after it takes over, else the one before.
+      if (li.offsetParent === null) {
+        const vis = visible();
+        const at = items.indexOf(li);
+        const next = vis.find((x) => items.indexOf(x) > at) || [...vis].reverse().find((x) => items.indexOf(x) < at);
+        setCurrent(next || null, true);
+      }
     };
     const keys = {
       j: () => step(1),
@@ -982,7 +989,13 @@ ${sections}
       s: () => act('.skip-toggle'),
       n: () => act('.note-toggle'),
       e: () => { if (!ready()) return; const d = current.querySelector(':scope > .agent details'); if (d) d.open = !d.open; },
-      f: () => { if (!ready()) return; current.closest('section').querySelector(':scope > .section-head').click(); },
+      f: () => {
+        // The current test's section folded shut: f opens it again, so f toggles.
+        const shut = current && current.closest('section.folded');
+        if (shut) { shut.querySelector(':scope > .section-head').click(); fitScrollPadding(); current.scrollIntoView({ block: 'nearest' }); return; }
+        if (!ready()) return;
+        current.closest('section').querySelector(':scope > .section-head').click();
+      },
       h: () => hideButtons.done.click(),
       c: () => document.getElementById('copy').click(),
       Escape: () => setCurrent(null),
