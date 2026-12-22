@@ -9,7 +9,7 @@
  * local one later.
  */
 import { randomBytes } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { parsePageState } from "./checklist.ts";
@@ -57,6 +57,19 @@ export interface HistoryStore {
 }
 
 /** Where the store lives: $VIBE_SANITY_DATA, else $XDG_DATA_HOME/vibe-sanity, else ~/.local/share/vibe-sanity. */
+// Copies a folder tree. Used instead of Node's recursive copy, which on Linux
+// with Node 22 aborts the whole process (instead of throwing) on a folder it
+// can't read.
+function copyTree(from: string, to: string): void {
+  mkdirSync(to, { recursive: true });
+  for (const entry of readdirSync(from, { withFileTypes: true })) {
+    const src = join(from, entry.name);
+    const dest = join(to, entry.name);
+    if (entry.isDirectory()) copyTree(src, dest);
+    else if (entry.isFile()) copyFileSync(src, dest);
+  }
+}
+
 export function dataRoot(env: NodeJS.ProcessEnv = process.env): string {
   if (env.VIBE_SANITY_DATA) return env.VIBE_SANITY_DATA;
   if (env.XDG_DATA_HOME) return join(env.XDG_DATA_HOME, "vibe-sanity");
@@ -120,7 +133,7 @@ export class LocalHistoryStore implements HistoryStore {
     const temp = join(this.runsDir(), `.tmp-${name}-${randomBytes(4).toString("hex")}`);
     try {
       mkdirSync(temp, { recursive: true });
-      if (existsSync(join(runDir, "evidence"))) cpSync(join(runDir, "evidence"), join(temp, "evidence"), { recursive: true });
+      if (existsSync(join(runDir, "evidence"))) copyTree(join(runDir, "evidence"), join(temp, "evidence"));
       writeFileSync(join(temp, "page-state.json"), JSON.stringify(state, null, 2) + "\n");
       // run.json goes last: a folder with a run.json is a complete snapshot.
       writeFileSync(join(temp, "run.json"), JSON.stringify(withPersonTicks(run, state), null, 2) + "\n");
