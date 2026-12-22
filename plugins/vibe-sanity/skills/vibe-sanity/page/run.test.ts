@@ -387,14 +387,21 @@ test("origin person goes only with kind person, and kind person only with origin
   assert.deepEqual(check(ev("person", { origin: "person", text: undefined })), []);
 });
 
-test("the page's storage key is the run folder's absolute path", () => {
+test("the page's storage key is the run folder's absolute path and the run's start; the port follows the path alone", () => {
   const run = makeRun([item("a")]);
-  assert.equal(runToChecklist(run, "/work/app/.vibe-sanity/runs/main-abc1234", C1).key, "/work/app/.vibe-sanity/runs/main-abc1234");
-  assert.equal(runToChecklist(run, "relative/run", C1).key, join(process.cwd(), "relative/run"));
+  const dir = "/work/app/.vibe-sanity/runs/main-abc1234";
+  const list = runToChecklist(run, dir, C1);
+  assert.equal(list.key, `${dir}#2026-12-21T00:00:00Z`);
+  assert.equal(list.home, dir);
+  assert.equal(runToChecklist(run, "relative/run", C1).home, join(process.cwd(), "relative/run"));
+  // A run folder made again at the same path is another run: its browser copy must not come back.
+  const again = runToChecklist(makeRun([item("a")], { created_at: "2026-12-22T09:00:00Z" }), dir, C1);
+  assert.notEqual(again.key, list.key);
+  assert.equal(again.home, list.home);
   const html = renderHtml(runToChecklist(run, "/work/x/run", C1), { served: true });
-  assert.ok(html.includes(`const KEY = 'vibe-sanity:' + "/work/x/run";`));
+  assert.ok(html.includes(`const KEY = 'vibe-sanity:' + "/work/x/run#2026-12-21T00:00:00Z";`));
+  assert.notEqual(renderHtml(again, { served: true }).match(/const KEY = .*;/)![0], renderHtml(list, { served: true }).match(/const KEY = .*;/)![0]);
 });
-
 // ---- after release ----
 
 test("after_release needs a note saying why, and no evidence", () => {

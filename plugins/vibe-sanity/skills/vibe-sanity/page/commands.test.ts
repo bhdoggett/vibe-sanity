@@ -493,8 +493,8 @@ test("render of a markdown checklist keys the page by the file's absolute path",
   const r = cli(folder, {}, "render", "list.md", "--no-open");
   assert.equal(r.code, 0, r.err);
   const html = readFileSync(join(folder, "list.html"), "utf8");
-  assert.ok(html.includes(`const KEY = 'vibe-sanity:' + ${JSON.stringify(join(realpathSync(folder), "list.md"))};`) ||
-    html.includes(`const KEY = 'vibe-sanity:' + ${JSON.stringify(join(folder, "list.md"))};`), "keyed by path");
+  const key = html.match(/const KEY = 'vibe-sanity:' \+ "([^"]*)";/)![1];
+  assert.ok(key.startsWith(join(realpathSync(folder), "list.md") + "#") || key.startsWith(join(folder, "list.md") + "#"), key);
 });
 
 test("report and render name the repo: the folder name when there is no origin", () => {
@@ -529,4 +529,81 @@ test("serve migrates positional page-state.json to item ids, and ticks follow th
     s.stop();
   }
   assert.match(s.io.out, /Done: 0 failed, 3 need a person, 1 passed, 0 skipped\./);
+});
+
+// ---- review fixes: one server per run, server identity ----
+
+test("two serves of the same run started together: one serves, the other says Already serving", async () => {
+  const { repo, dir } = setup();
+  const data = mkdtempSync(join(tmpdir(), "vs-data-"));
+  const start = () => {
+    const child = spawn(process.execPath, [CLI, "serve", dir, "--no-open"], { cwd: repo, env: { ...process.env, VIBE_SANITY_DATA: data } });
+    const io = { out: "", err: "" };
+    child.stdout.on("data", (d) => (io.out += d));
+    child.stderr.on("data", (d) => (io.err += d));
+    const exited = new Promise<number | null>((r) => child.on("exit", (code) => r(code)));
+    return { child, io, exited };
+  };
+  const a = start();
+  const b = start();
+  try {
+    // The loser exits by itself; the winner keeps serving.
+    const first = await Promise.race([
+      a.exited.then(() => a),
+      b.exited.then(() => b),
+      new Promise<never>((_, fail) => setTimeout(() => fail(new Error(`both still serving: ${a.io.out} | ${b.io.out}`)), 20_000)),
+    ]);
+    const winner = first === a ? b : a;
+    assert.equal(await first.exited, 0, first.io.err);
+    const url = first.io.out.match(/^Already serving Lock toggle at (http:\/\/127\.0\.0\.1:\d+\/)$/m)?.[1];
+    assert.ok(url, `loser said: ${first.io.out} ${first.io.err}`);
+    assert.equal(winner.child.exitCode, null);
+    assert.equal(JSON.parse(readFileSync(join(dir, "serving.json"), "utf8")).pid, winner.child.pid);
+    assert.equal(JSON.parse(readFileSync(join(dir, "serving.json"), "utf8")).url, url);
+    assert.equal((await fetch(new URL("ping", url))).status, 200);
+  } finally {
+    a.child.kill();
+    b.child.kill();
+    await Promise.all([a.exited, b.exited]);
+  }
+});
+
+test("serve never removes a serving.json that another process wrote", async () => {
+  const { repo, dir } = setup();
+  const s = await startServe(repo, dir, "--port", "0");
+  const other = { pid: process.pid, url: "http://127.0.0.1:1/", started_at: "2026-01-01T00:00:00.000Z" };
+  try {
+    writeFileSync(join(dir, "serving.json"), JSON.stringify(other));
+    s.child.kill("SIGTERM");
+    await s.exited;
+  } finally {
+    s.stop();
+  }
+  assert.deepEqual(JSON.parse(readFileSync(join(dir, "serving.json"), "utf8")), other);
+});
+
+test("a live server for another run at serving.json's URL is not taken for this run's", async () => {
+  const { repo, dir } = setup();
+  const { servePage } = await import("./server.ts");
+  let ready!: (url: string) => void;
+  const listening = new Promise<string>((r) => (ready = r));
+  const foreign = servePage({
+    list: { title: "Other", intro: [], sections: [], key: "/somewhere/else#2026" },
+    agent: "Agent", initial: {}, open: false, port: 0, save: async () => {}, onListen: ready,
+  });
+  const foreignUrl = await listening;
+  writeFileSync(join(dir, "serving.json"), JSON.stringify({ pid: process.pid, url: foreignUrl, started_at: new Date().toISOString() }));
+  try {
+    const s = await startServe(repo, dir, "--port", "0");
+    try {
+      assert.notEqual(s.url, foreignUrl);
+      assert.equal((await s.finish()).status, 204);
+      assert.equal(await s.exited, 0, s.io.err);
+    } finally {
+      s.stop();
+    }
+  } finally {
+    await fetch(new URL("finish", foreignUrl), { method: "POST", headers: { origin: foreignUrl.replace(/\/$/, "") } });
+    await foreign;
+  }
 });

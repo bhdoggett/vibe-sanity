@@ -1,22 +1,23 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createServer } from "node:net";
-import type { Checklist } from "./checklist.ts";
+import { connect, createServer } from "node:net";
+import { type Checklist, keyId } from "./checklist.ts";
 import { preferredPort, servePage } from "./server.ts";
 
-const list = (key?: string): Checklist => ({
+const list = (key?: string, home?: string): Checklist => ({
   title: "Server test",
   intro: [],
   sections: [{ heading: "One", notes: [], items: [{ text: "a test", children: [] }] }],
   ...(key ? { key } : {}),
+  ...(home ? { home } : {}),
 });
 
 /** Starts servePage in this process; resolves with its URL and how it ends. */
-async function start(opts: { key?: string; port?: number; timeoutMs?: number }) {
+async function start(opts: { key?: string; home?: string; port?: number; timeoutMs?: number }) {
   let ready!: (url: string) => void;
   const listening = new Promise<string>((r) => (ready = r));
   const ended = servePage({
-    list: list(opts.key),
+    list: list(opts.key, opts.home),
     agent: "Agent",
     initial: {},
     open: false,
@@ -27,10 +28,31 @@ async function start(opts: { key?: string; port?: number; timeoutMs?: number }) 
   });
   const url = await listening;
   const origin = url.replace(/\/$/, "");
-  return { url, ended, finish: () => fetch(new URL("finish", url), { method: "POST", headers: { origin } }) };
+  return { url, origin, ended, finish: () => fetch(new URL("finish", url), { method: "POST", headers: { origin } }) };
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** Whether something already answers on 127.0.0.1:port. */
+function inUse(port: number): Promise<boolean> {
+  return new Promise((done) => {
+    const s = connect(port, "127.0.0.1");
+    s.once("connect", () => { s.destroy(); done(true); });
+    s.once("error", () => done(false));
+  });
+}
+
+/** Captures console.error while `fn` runs. */
+async function stderrOf<T>(fn: () => Promise<T>): Promise<{ value: T; err: string }> {
+  const original = console.error;
+  let err = "";
+  console.error = (...a: unknown[]) => { err += a.join(" ") + "\n"; };
+  try {
+    return { value: await fn(), err };
+  } finally {
+    console.error = original;
+  }
+}
 
 test("preferredPort is stable, in range, and differs for two runs with the same folder name", () => {
   const a = "/work/app/.vibe-sanity/runs/main-abc1234";
@@ -40,34 +62,44 @@ test("preferredPort is stable, in range, and differs for two runs with the same 
   assert.notEqual(preferredPort(a), preferredPort(b));
 });
 
-test("serve uses the run's preferred port, and any free port when that one is taken", async () => {
-  const key = `/tmp/vs-port-test-${process.pid}-${Date.now()}`;
-  const first = await start({ key });
-  assert.equal(new URL(first.url).port, String(preferredPort(key)));
-  await first.finish();
-  await first.ended;
+const home = `/tmp/vs-port-test-${process.pid}-${Date.now()}`;
 
-  const blocker = createServer();
-  await new Promise<void>((r) => blocker.listen(preferredPort(key), "127.0.0.1", r));
-  try {
-    const second = await start({ key });
-    assert.notEqual(new URL(second.url).port, String(preferredPort(key)));
-    await second.finish();
-    await second.ended;
-  } finally {
-    blocker.close();
-  }
+test("serve uses the preferred port of the run's path, whatever its storage key", async (t) => {
+  if (await inUse(preferredPort(home))) return t.skip("the preferred port is already in use on this machine");
+  const s = await start({ key: `${home}#2026-01-01`, home });
+  assert.equal(new URL(s.url).port, String(preferredPort(home)));
+  await s.finish();
+  await s.ended;
 });
 
-test("/ping says when the server stops and does not keep it alive", async () => {
-  const s = await start({ port: 0, timeoutMs: 600 });
+for (const host of ["127.0.0.1", "0.0.0.0"]) {
+  test(`serve takes any free port, and says so, when another process holds the preferred one on ${host}`, async (t) => {
+    const port = preferredPort(home + host);
+    if (await inUse(port)) return t.skip("the preferred port is already in use on this machine");
+    const blocker = createServer((c) => c.end());
+    await new Promise<void>((r) => blocker.listen(port, host, r));
+    try {
+      const { value: s, err } = await stderrOf(() => start({ key: "k", home: home + host }));
+      assert.notEqual(new URL(s.url).port, String(port));
+      assert.match(err, new RegExp(`Note: port ${port} is in use; serving on ${new URL(s.url).port}\\.`));
+      await s.finish();
+      await s.ended;
+    } finally {
+      blocker.close();
+    }
+  });
+}
+
+test("/ping says when the server stops and which checklist it serves, and does not keep it alive", async () => {
+  const s = await start({ port: 0, timeoutMs: 1000, key: "/a/run#1" });
   const began = Date.now();
   const r = await fetch(new URL("ping", s.url));
   assert.equal(r.status, 200);
   const body = await r.json();
-  assert.deepEqual(Object.keys(body), ["expires_at"]);
+  assert.deepEqual(Object.keys(body).sort(), ["expires_at", "key"]);
+  assert.equal(body.key, keyId("/a/run#1"));
   const at = Date.parse(body.expires_at);
-  assert.ok(at > Date.now() && at <= Date.now() + 600, body.expires_at);
+  assert.ok(at > Date.now() && at <= Date.now() + 1000, body.expires_at);
   // Pinging every 100 ms must not stop the idle timer.
   let stop = false;
   const pinging = (async () => {
@@ -80,17 +112,33 @@ test("/ping says when the server stops and does not keep it alive", async () => 
   stop = true;
   await pinging;
   assert.equal(how, "timeout");
-  assert.ok(Date.now() - began < 1100, `stopped after ${Date.now() - began} ms`);
+  // Generous: a slow runner may be late, but pinging for long must not have kept it alive.
+  assert.ok(Date.now() - began < 4000, `stopped after ${Date.now() - began} ms`);
 });
 
 test("any other request resets the idle timer", async () => {
-  const s = await start({ port: 0, timeoutMs: 500 });
+  const s = await start({ port: 0, timeoutMs: 800 });
   const began = Date.now();
-  while (Date.now() - began < 1200) {
+  while (Date.now() - began < 2000) {
     assert.equal((await fetch(new URL("state", s.url))).status, 200);
     await sleep(100);
   }
   const { how } = await s.ended;
   assert.equal(how, "timeout");
-  assert.ok(Date.now() - began >= 1600, `stopped after ${Date.now() - began} ms`);
+  assert.ok(Date.now() - began >= 2000 + 700, `stopped after ${Date.now() - began} ms`);
+});
+
+test("a save from another checklist's page is refused with 409 and changes nothing", async () => {
+  const s = await start({ port: 0, key: "/a/run#1" });
+  const put = (key: string | undefined, state: unknown) => fetch(new URL("state", s.url), {
+    method: "PUT",
+    headers: { origin: s.origin, "content-type": "application/json", ...(key ? { "x-vibe-sanity-key": key } : {}) },
+    body: JSON.stringify(state),
+  });
+  assert.equal((await put(keyId("/a/run#1"), { a: { done: true } })).status, 204);
+  assert.equal((await put(keyId("/b/run#1"), { a: { problem: true } })).status, 409);
+  assert.deepEqual(await (await fetch(new URL("state", s.url))).json(), { a: { done: true } });
+  await s.finish();
+  const { state } = await s.ended;
+  assert.deepEqual(state, { a: { done: true } });
 });

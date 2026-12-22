@@ -130,10 +130,18 @@ export function repoName(root: string): string {
     } catch {
       path = "";
     }
-  } else if (/^[^/]*:/.test(url)) {
-    // scp-like: user@host:owner/name.git
-    path = url.slice(url.indexOf(":") + 1);
+  } else {
+    // scp-like (user@host:owner/name.git) or a local path. Nothing before the
+    // last "@" is read: it may hold a credential.
+    const host = url.slice(url.lastIndexOf("@") + 1);
+    path = /^[^/]*:/.test(host) ? host.slice(host.indexOf(":") + 1) : url.includes("@") ? "" : url;
   }
-  const name = path.split("/").filter(Boolean).pop()?.replace(/\.git$/, "") ?? "";
+  const raw = path.split("/").filter(Boolean).pop()?.replace(/\.git$/, "") ?? "";
+  let name = raw;
+  try {
+    name = decodeURIComponent(raw);
+  } catch {
+    // Not percent-encoded after all.
+  }
   return name || basename(root);
 }

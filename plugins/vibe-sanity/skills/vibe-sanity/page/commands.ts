@@ -7,7 +7,7 @@ import { spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { homedir } from "node:os";
-import { type PageState, parsePageState, parseResults, renderHtml, resolvePath } from "./checklist.ts";
+import { keyId, type PageState, parsePageState, parseResults, renderHtml, resolvePath } from "./checklist.ts";
 import { commitExists, type GitState, gitState, gitStateOrNone, isAncestor, pathsDirty, repoName, resolveRef } from "./git.ts";
 import { checkCarried } from "./carry.ts";
 import { buildRelease, findSources } from "./release.ts";
@@ -28,6 +28,7 @@ import {
   reportMarkdown,
   type Run,
   runFolderName,
+  runKey,
   runToChecklist,
   sha256File,
   STATUSES,
@@ -514,9 +515,11 @@ export function repoOf(dir: string): string | undefined {
   }
 }
 
-function writeReport(dir: string, run: Run, state: PageState): string {
-  const g = gitStateOrNone(dir);
-  const md = reportMarkdown(buildReport(run, state, g.commit, g.dirty, { repo: repoOf(dir) }));
+/** Writes report.md. `known` saves the git lookups when the caller has them. */
+function writeReport(dir: string, run: Run, state: PageState, known?: { g: GitState; repo?: string }): string {
+  const g = known?.g ?? gitStateOrNone(dir);
+  const repo = known ? known.repo : repoOf(dir);
+  const md = reportMarkdown(buildReport(run, state, g.commit, g.dirty, { repo }));
   writeFileSync(join(dir, "report.md"), md);
   return md;
 }
@@ -593,59 +596,143 @@ export function serveSummary(how: "done" | "timeout", c: Report["counts"], repor
   return `${how === "done" ? "Done" : "Timed out"}: ${c.failed} failed, ${c.needs_person} need a person, ${passed}, ${c.skipped} skipped${later}. Report: ${reportPath}`;
 }
 
-/** What serving.json holds while a run is served. */
+/** What serving.json holds while a run is served. The url is empty until the server listens. */
 interface Serving {
   pid: number;
   url: string;
   started_at: string;
 }
 
-/** The server already serving this run, or null when there is none or serving.json is stale. */
-async function liveServer(dir: string): Promise<Serving | null> {
-  let info: Serving;
+const readServing = (file: string): Serving | null => {
   try {
-    info = JSON.parse(readFileSync(join(dir, "serving.json"), "utf8"));
-    process.kill(info.pid, 0);
+    return JSON.parse(readFileSync(file, "utf8"));
   } catch {
     return null;
   }
+};
+
+const alive = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * The server serving.json names, when it is alive and serves this run (its
+ * ping names the same key); null when the file is stale. A server still
+ * starting (no url yet) is waited for.
+ */
+async function liveServer(file: string, key: string): Promise<Serving | null> {
+  let info = readServing(file);
+  for (let waited = 0; info && !info.url && alive(info.pid) && waited < 15_000; waited += 100) {
+    await sleep(100);
+    info = readServing(file);
+  }
+  if (!info?.url || !alive(info.pid)) return null;
   try {
     const r = await fetch(new URL("ping", info.url), { signal: AbortSignal.timeout(2000) });
-    return r.ok ? info : null;
+    const body = r.ok ? await r.json() : null;
+    return body?.key === keyId(key) ? info : null;
   } catch {
     return null;
   }
 }
 
-/** The run's title for a message, without validating the run. */
-function rawTitle(dir: string): string {
+/**
+ * Claims serving.json for this process before the server starts, so two
+ * serves started together can't both run: the file is created only if it
+ * doesn't exist. A live server for this run wins; a stale file is replaced.
+ */
+async function claimServing(file: string, key: string): Promise<Serving | null> {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    try {
+      writeFileSync(file, JSON.stringify({ pid: process.pid, url: "", started_at: new Date().toISOString() }, null, 2) + "\n", { flag: "wx" });
+      return null;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+    }
+    const seen = existsSync(file) ? readFileSync(file, "utf8") : "";
+    const live = await liveServer(file, key);
+    if (live) return live;
+    // Stale. Remove it only if nobody replaced it meanwhile.
+    if (existsSync(file) && readFileSync(file, "utf8") === seen) rmSync(file, { force: true });
+  }
+  throw new Error(`Could not claim ${file}: another serve keeps replacing it`);
+}
+
+/** The run's title and storage key for messages, without validating the run. */
+function rawTitleAndKey(dir: string): { title: string; key: string } {
   try {
-    return readRaw(dir).title || basename(dir);
+    const raw = readRaw(dir);
+    return { title: raw.title || basename(dir), key: runKey(dir, raw) };
   } catch {
-    return basename(dir);
+    return { title: basename(dir), key: runKey(dir, { created_at: "" }) };
   }
 }
 
 export async function cmdServeRun(args: Args, agent: string): Promise<number> {
   const dir = runDir(args.positional[0]);
+  const servingFile = join(dir, "serving.json");
   // One server per run: a second one would save over the first's ticks.
-  const live = await liveServer(dir);
+  const { title, key } = rawTitleAndKey(dir);
+  const live = existsSync(dir) ? await claimServing(servingFile, key) : null;
   if (live) {
-    console.log(`Already serving ${rawTitle(dir)} at ${live.url}`);
+    console.log(`Already serving ${title} at ${live.url}`);
     if (!args.flags["no-open"]) openInBrowser(live.url);
     return 0;
   }
+  // Only this process's own file is removed: never another serve's.
+  const cleanup = () => {
+    if (readServing(servingFile)?.pid === process.pid) rmSync(servingFile, { force: true });
+  };
+  const onSignal = (signal: NodeJS.Signals) => {
+    cleanup();
+    process.exit(signal === "SIGINT" ? 130 : 143);
+  };
+  process.once("SIGINT", onSignal);
+  process.once("SIGTERM", onSignal);
+  try {
+    return await serveRun(dir, args, agent, servingFile);
+  } finally {
+    cleanup();
+    process.off("SIGINT", onSignal);
+    process.off("SIGTERM", onSignal);
+  }
+}
+
+async function serveRun(dir: string, args: Args, agent: string, servingFile: string): Promise<number> {
   let run = loadRunChecked(dir);
+  // Looked up once: each save would otherwise spawn git.
   const g = gitStateOrNone(dir);
+  const repo = repoOf(dir);
   // run.json can change while the page is open (a verify round adds items and
-  // sets statuses), so every report and page load reads it again. While it is
-  // mid-edit or invalid, the last valid version stands.
+  // sets statuses), so every report and page load reads it again when the
+  // file changed. While it is mid-edit or invalid, the last valid version stands.
+  const runFile = join(dir, "run.json");
   const noted = new Set<string>();
+  let seen = "";
+  let valid = true;
   const reread = (): Run | null => {
+    let stamp = "";
+    try {
+      const st = statSync(runFile);
+      stamp = `${st.mtimeMs}:${st.size}`;
+    } catch {
+      // Gone: loadRunChecked says so below.
+    }
+    if (stamp && stamp === seen) return valid ? run : null;
+    seen = stamp;
     try {
       run = loadRunChecked(dir);
+      valid = true;
       return run;
     } catch (e) {
+      valid = false;
       const first = (e as Error).message.split("\n")[0];
       if (!noted.has(first)) {
         noted.add(first);
@@ -654,19 +741,9 @@ export async function cmdServeRun(args: Args, agent: string): Promise<number> {
       return null;
     }
   };
+  reread();
   const current = () => reread() ?? run;
-  const repo = repoOf(dir);
-  const servingFile = join(dir, "serving.json");
-  const cleanup = () => rmSync(servingFile, { force: true });
-  const onSignal = (signal: NodeJS.Signals) => {
-    cleanup();
-    process.exit(signal === "SIGINT" ? 130 : 143);
-  };
-  process.once("SIGINT", onSignal);
-  process.once("SIGTERM", onSignal);
-  let how: "done" | "timeout";
-  try {
-    ({ how } = await servePage({
+  const { how } = await servePage({
     list: runToChecklist(run, dir, g.commit, { repo }),
     reload: () => {
       const fresh = reread();
@@ -679,7 +756,8 @@ export async function cmdServeRun(args: Args, agent: string): Promise<number> {
     timeoutHours: Number(str(args, "timeout-hours") ?? 12),
     banner: [`Report: ${join(dir, "report.md")}`],
     onListen: (url) => {
-      const info: Serving = { pid: process.pid, url, started_at: new Date().toISOString() };
+      const prior = readServing(servingFile);
+      const info: Serving = { pid: process.pid, url, started_at: prior?.started_at ?? new Date().toISOString() };
       writeFileSync(servingFile, JSON.stringify(info, null, 2) + "\n");
     },
     save: async (state, finished) => {
@@ -688,15 +766,10 @@ export async function cmdServeRun(args: Args, agent: string): Promise<number> {
       const byId = pageStateForRun(fresh, state);
       writeFileSync(join(dir, "page-state.json"), JSON.stringify({ ...byId }, null, 2));
       if (finished) writeFileSync(join(dir, "finished"), new Date().toISOString() + "\n");
-      writeReport(dir, fresh, byId);
+      writeReport(dir, fresh, byId, { g, repo });
       if (finished) saveOrWarn(dir);
     },
-    }));
-  } finally {
-    cleanup();
-    process.off("SIGINT", onSignal);
-    process.off("SIGTERM", onSignal);
-  }
+  });
   console.log(serveSummary(how, buildReport(current(), readState(dir, run), g.commit, g.dirty).counts, join(dir, "report.md")));
   return 0;
 }

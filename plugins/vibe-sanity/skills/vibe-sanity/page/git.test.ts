@@ -155,6 +155,9 @@ test("repoName: the origin's last path segment without .git, never its credentia
     ["https://example.com/owner/widget.git/", "widget"],
     ["https://user:s3cr3t-tok@example.com/owner/widget.git", "widget"],
     ["ssh://git@example.com:7999/team/widget.git", "widget"],
+    ["user:SECRET@host:name.git", "name"],
+    ["user:SECRET@host:team/my%20widget.git", "my widget"],
+    ["https://example.com/team/my%20widget.git", "my widget"],
   ];
   sh(root, "remote", "add", "origin", cases[0][0]);
   for (const [url, name] of cases) {
@@ -164,4 +167,8 @@ test("repoName: the origin's last path segment without .git, never its credentia
   // A URL with nothing after the host gives no name from it; never the credential part.
   sh(root, "remote", "set-url", "origin", "https://user:s3cr3t-tok@example.com");
   assert.equal(repoName(root), root.split("/").pop());
+  for (const url of ["user:SECRET@host", "user:SECRET@host:", "x:SECRET@a@host:"]) {
+    sh(root, "remote", "set-url", "origin", url);
+    assert.doesNotMatch(repoName(root), /SECRET/, url);
+  }
 });

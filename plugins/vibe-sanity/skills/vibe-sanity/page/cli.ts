@@ -81,7 +81,11 @@ const agent = (typeof args.flags.agent === "string" && args.flags.agent) || (pro
 /** A markdown checklist with the agent's results attached. */
 async function loadChecklist(source: string): Promise<Checklist> {
   const list = parseChecklist(await readFile(source, "utf8"));
-  list.key = resolve(source);
+  // The file's path for the port; with its creation time for the browser copy,
+  // so a new file at the same path starts clean.
+  const info = await stat(source);
+  list.home = resolve(source);
+  list.key = `${list.home}#${info.birthtimeMs || info.mtimeMs}`;
   const resultsArg = args.flags.results;
   if (typeof resultsArg === "string") {
     const resultsFile = resolve(resultsArg);

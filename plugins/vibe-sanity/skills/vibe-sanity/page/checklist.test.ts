@@ -310,7 +310,13 @@ test("renderHtml served: a heartbeat, the stopped and stopping banners, and unsa
   assertStringIncludes(served, "The server stops at ' + ");
   assertStringIncludes(served, "' unless something changes on this page.");
   assertStringIncludes(served, "KEY + ':unsaved'");
-  assertStringIncludes(served, "Restored your unsaved changes from this browser");
+  assertStringIncludes(served, "'Restored unsaved changes'");
+  // Reset clears the unsaved flag too, so a stopped server's leftovers are not replayed.
+  assertStringIncludes(served, "localStorage.removeItem(KEY);\n    localStorage.removeItem(UNSAVED);");
+  // A ping or save answered by another checklist's server counts as stopped.
+  assertStringIncludes(served, "p.key !== SERVER_KEY");
+  assertStringIncludes(served, "r.status === 409");
+  assertStringIncludes(served, "'x-vibe-sanity-key': SERVER_KEY");
   assertStringIncludes(served, 'class="banner banner-stopped"');
   assertStringIncludes(served, ".banner-stopped {");
   // A saved page has no server to ping.
@@ -332,4 +338,18 @@ test("renderHtml: markdown items keep positional ids, and the copied summary ind
   assertStringIncludes(html, "const depth = Number(li.dataset.depth);");
   const listed = itemIndex({ title: "T", intro: [], sections: [{ heading: "A", notes: [], items: [{ id: "x", text: "x", children: [] }] }] });
   assertEquals(listed[0].id, "x");
+});
+
+test("renderHtml: the banners sit in the header's flow; the saved label can't push Done onto its own row", () => {
+  const served = renderHtml(parseChecklist("# T\n## A\n- a\n"), { served: true });
+  assert.ok(served.indexOf('id="server-stopped"') > served.indexOf("<header>"), "inside the header");
+  assert.ok(served.indexOf('id="server-stopped"') < served.indexOf('<div class="head">'), "above the title");
+  assertEquals(/\.banner \{[^}]*position: fixed/.test(served), false);
+  assert.match(served, /#saved \{[^}]*text-overflow: ellipsis/);
+});
+
+test("renderHtml: a section's count leaves out unticked after-release checks, as the tally does", () => {
+  const served = renderHtml(parseChecklist("# T\n## A\n- a\n"), { served: true });
+  assertStringIncludes(served, "const LATER = OPEN + '[data-agent=\"after_release\"]';");
+  assertStringIncludes(served, "const all = s.querySelectorAll('li[data-id]').length - s.querySelectorAll(LATER).length;");
 });

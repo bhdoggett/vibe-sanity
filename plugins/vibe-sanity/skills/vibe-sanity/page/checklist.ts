@@ -38,6 +38,7 @@
  * checklist as it changes, so Claude can read them, and "Done — send to
  * Claude" ends the method, so a run in the background reports back by itself.
  */
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 
 export interface AgentResult {
@@ -91,6 +92,8 @@ export interface Checklist {
    * share ticks. The title when unset.
    */
   key?: string;
+  /** The run folder's or file's absolute path: the server's preferred port comes from it. */
+  home?: string;
   /** Details shown in one muted line under the title: repo, branch, commit, date. */
   meta?: string[];
   /** The repo's name, added to the browser tab's title. */
@@ -151,6 +154,11 @@ export function parseChecklist(markdown: string): Checklist {
     (section ? section.notes : list.intro).push(line.trim());
   }
   return list;
+}
+
+/** A short id for a checklist's key: the server and its page compare it, so a page never saves to another checklist's server. */
+export function keyId(key: string): string {
+  return createHash("sha256").update(key).digest("hex").slice(0, 16);
 }
 
 export function countItems(items: Item[]): number {
@@ -515,9 +523,9 @@ ${PAGE_CSS}
 </style>
 </head>
 <body>
+<header>
 ${served ? `<div class="banner banner-stopped" id="server-stopped" role="alert" hidden>The server has stopped. Your ticks and notes are kept in this browser. Run <code>serve</code> for this run again and reload this page to save them.</div>
 <div class="banner banner-expiring" id="server-expiring" role="status" hidden></div>` : ""}
-<header>
   <div class="head">
     <div class="title-row">
       <h1>${inline(list.title)}</h1>
@@ -548,6 +556,8 @@ ${sections}
   const KEY = 'vibe-sanity:' + ${JSON.stringify(list.key ?? list.title)};
   const UNSAVED = KEY + ':unsaved';
   const SERVED = ${served ? "true" : "false"};
+  // The server says which checklist it serves; another one's answer counts as stopped.
+  const SERVER_KEY = ${JSON.stringify(keyId(list.key ?? list.title))};
   const AGENT = ${JSON.stringify(ctx.agent)};
   const state = JSON.parse(localStorage.getItem(KEY) || '{}');
   // Served, the file the server keeps is the record: it wins over this
@@ -582,6 +592,7 @@ ${sections}
   const ping = () => fetch('/ping')
     .then((r) => (r.ok ? r.json() : Promise.reject(new Error('no server'))))
     .then((p) => {
+      if (p.key !== SERVER_KEY) throw new Error('another checklist');
       stoppedBanner.hidden = true;
       const at = new Date(p.expires_at);
       const soon = at.getTime() - Date.now() < 30 * 60 * 1000;
@@ -595,11 +606,12 @@ ${sections}
   let changes = 0;
   const push = () => {
     const sent = changes;
-    return fetch('/state', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(state) })
+    return fetch('/state', { method: 'PUT', headers: { 'content-type': 'application/json', 'x-vibe-sanity-key': SERVER_KEY }, body: JSON.stringify(state) })
     .then((r) => {
-      if (!r.ok) throw new Error('not saved');
+      // 409: the server at this address serves another checklist now.
+      if (r.status === 409 || !r.ok) throw new Error('not saved');
       if (changes === sent) localStorage.removeItem(UNSAVED);
-      savedLabel.textContent = restored ? 'Restored your unsaved changes from this browser' : 'Saved';
+      savedLabel.textContent = restored ? 'Restored unsaved changes' : 'Saved';
       restored = false;
     })
     .catch(() => { savedLabel.textContent = 'Not saved: the server has stopped'; stopped(); ping(); });
@@ -650,6 +662,8 @@ ${sections}
   // A skipped test, or one with a problem, is settled like a done one: it
   // counts toward progress, but is reported separately.
   const OPEN = 'li[data-id]:not(.done):not(.skipped):not(.problem)';
+  // An open after-release check can't be done before publishing: it is neither settled nor to go.
+  const LATER = OPEN + '[data-agent="after_release"]';
   const hiding = {
     done: localStorage.getItem(KEY + ':hideDone') === '1',
     skipped: localStorage.getItem(KEY + ':hideSkipped') === '1',
@@ -725,8 +739,8 @@ ${sections}
       li.classList.toggle('gone', hidesSelf(li) && [...kids].every((k) => k.classList.contains('gone')));
     }
     for (const s of sectionsEl) {
-      const all = s.querySelectorAll('li[data-id]').length;
-      const settled = all - s.querySelectorAll(OPEN).length;
+      const all = s.querySelectorAll('li[data-id]').length - s.querySelectorAll(LATER).length;
+      const settled = all - (s.querySelectorAll(OPEN).length - s.querySelectorAll(LATER).length);
       s.querySelector('.count').textContent = settled + ' of ' + all;
       s.querySelector('.mini > i').style.width = (all ? (100 * settled) / all : 0) + '%';
       s.classList.toggle('settled', all > 0 && settled === all);
@@ -741,7 +755,7 @@ ${sections}
         : ['covered', 'needs_human', 'blocked'].includes(li.dataset.agent) ? 'covered' : '';
     }
     // An unticked after-release check can't be done yet, so it isn't "to go".
-    const later = items.filter((li) => li.matches(OPEN) && li.dataset.agent === 'after_release').length;
+    const later = items.filter((li) => li.matches(LATER)).length;
     const open = items.length - done - problems - skipped - later;
     const tally = [[done, 'done'], [problems, 'problems'], [skipped, 'skipped']];
     if (later) tally.push([later, 'after release']);
@@ -808,6 +822,7 @@ ${sections}
   document.getElementById('reset').addEventListener('click', () => {
     if (!confirm('Clear every tick and note?')) return;
     localStorage.removeItem(KEY);
+    localStorage.removeItem(UNSAVED);
     if (SERVED) {
       for (const k of Object.keys(state)) delete state[k];
       clearTimeout(pending);

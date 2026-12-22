@@ -4,10 +4,11 @@
  * plain markdown checklist; what gets written on each save is the caller's.
  */
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { connect } from "node:net";
 import { readFile } from "node:fs/promises";
 import { spawn, spawnSync } from "node:child_process";
 import { extname } from "node:path";
-import { type Checklist, mediaPaths, mediaRoute, type PageState, parsePageState, renderHtml } from "./checklist.ts";
+import { type Checklist, keyId, mediaPaths, mediaRoute, type PageState, parsePageState, renderHtml } from "./checklist.ts";
 import { requestAllowed } from "./guard.ts";
 
 export function openInBrowser(target: string): void {
@@ -106,8 +107,23 @@ export function preferredPort(key: string): number {
   return 20000 + (hash % 20000);
 }
 
+/**
+ * Whether something answers on 127.0.0.1:port. On macOS a server bound to
+ * 0.0.0.0 doesn't stop another from binding 127.0.0.1 on the same port, which
+ * would then take that server's local traffic; so ask first.
+ */
+function portAnswers(port: number): Promise<boolean> {
+  return new Promise((done) => {
+    const socket = connect(port, "127.0.0.1");
+    socket.setTimeout(1000, () => { socket.destroy(); done(false); });
+    socket.once("connect", () => { socket.destroy(); done(true); });
+    socket.once("error", () => done(false));
+  });
+}
+
 /** Listens on `port`, or on any free port when `fallback` is set and that one is taken. */
-function listen(server: Server, port: number, fallback: boolean): Promise<void> {
+async function listen(server: Server, port: number, fallback: boolean): Promise<void> {
+  if (fallback && await portAnswers(port)) port = 0;
   return new Promise((ready, fail) => {
     const onError = (e: NodeJS.ErrnoException) => {
       if (!fallback || e.code !== "EADDRINUSE") return fail(e);
@@ -151,7 +167,11 @@ export async function servePage(opts: ServeOptions): Promise<{ how: "done" | "ti
   active();
 
   const fixed = opts.port !== undefined && Number.isFinite(opts.port);
-  let port = fixed ? opts.port! : opts.list.key ? preferredPort(opts.list.key) : 0;
+  const home = opts.list.home ?? opts.list.key;
+  const preferred = fixed ? opts.port! : home ? preferredPort(home) : 0;
+  let port = preferred;
+  // Which checklist this server serves, so a page from another one can tell.
+  const id = keyId(opts.list.key ?? opts.list.title);
   const server = createServer(async (req, res) => {
     // Only the page itself may talk to this server; see guard.ts.
     if (!requestAllowed({ method: req.method ?? "", host: req.headers.host, origin: req.headers.origin, port })) {
@@ -160,7 +180,7 @@ export async function servePage(opts: ServeOptions): Promise<{ how: "done" | "ti
     const path = new URL(req.url ?? "/", "http://localhost").pathname;
     if (req.method === "GET" && path === "/ping") {
       return void res.writeHead(200, { "content-type": "application/json" })
-        .end(JSON.stringify({ expires_at: new Date(expiresAt).toISOString() }));
+        .end(JSON.stringify({ expires_at: new Date(expiresAt).toISOString(), key: id }));
     }
     active();
     if (req.method === "GET" && path === "/") {
@@ -172,6 +192,9 @@ export async function servePage(opts: ServeOptions): Promise<{ how: "done" | "ti
       return void res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(state));
     }
     if (path === "/state" && req.method === "PUT") {
+      // A page of another checklist (an old tab on this port) must not save here.
+      const sent = req.headers["x-vibe-sanity-key"];
+      if (sent !== undefined && sent !== id) return void res.writeHead(409).end("this server serves another checklist");
       const next = parsePageState(await readBody(req));
       if (!next) return void res.writeHead(400).end("bad state");
       state = next;
@@ -199,6 +222,9 @@ export async function servePage(opts: ServeOptions): Promise<{ how: "done" | "ti
   await opts.save(state, false);
   opts.onListen?.(url);
   console.log(`Serving ${opts.list.title} at ${url}`);
+  if (!fixed && preferred !== 0 && port !== preferred) {
+    console.error(`Note: port ${preferred} is in use; serving on ${port}. A page still open on port ${preferred} can't save to this server: open the URL above.`);
+  }
   for (const line of opts.banner ?? []) console.log(line);
   if (opts.open !== false) openInBrowser(url);
 

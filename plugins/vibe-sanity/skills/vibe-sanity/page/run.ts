@@ -385,11 +385,20 @@ export function pageStateForRun(run: Run, state: PageState): PageState {
   return out;
 }
 
+/**
+ * The page's storage key for a run: its folder and when the run began, so a
+ * run folder made again at the same path never gets the old run's browser copy.
+ */
+export function runKey(dir: string, run: Pick<Run, "created_at">): string {
+  return `${resolve(dir)}#${run.created_at}`;
+}
+
 /** The run as the page's checklist, with each item's status as its agent result. */
 export function runToChecklist(run: Run, dir: string, head: string, opts: { repo?: string } = {}): Checklist {
   return {
     title: run.title,
-    key: resolve(dir),
+    key: runKey(dir, run),
+    home: resolve(dir),
     meta: runMeta(run, opts.repo),
     ...(opts.repo ? { repo: opts.repo } : {}),
     intro: [
