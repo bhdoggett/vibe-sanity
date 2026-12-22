@@ -323,3 +323,13 @@ test("renderHtml served: a heartbeat, the stopped and stopping banners, and unsa
 test("parseResults accepts after_release", () => {
   assertEquals(parseResults([{ match: "a", status: "after_release", note: "live only" }])[0].status, "after_release");
 });
+
+test("renderHtml: markdown items keep positional ids, and the copied summary indents by depth, not by id", () => {
+  const html = renderHtml(parseChecklist("# T\n## A\n- a\n  - a1\n- b\n"));
+  assertStringIncludes(html, 'data-id="0.0" data-depth="0"');
+  assertStringIncludes(html, 'data-id="0.0.0" data-depth="1"');
+  assertStringIncludes(html, 'data-id="0.1" data-depth="0"');
+  assertStringIncludes(html, "const depth = Number(li.dataset.depth);");
+  const listed = itemIndex({ title: "T", intro: [], sections: [{ heading: "A", notes: [], items: [{ id: "x", text: "x", children: [] }] }] });
+  assertEquals(listed[0].id, "x");
+});

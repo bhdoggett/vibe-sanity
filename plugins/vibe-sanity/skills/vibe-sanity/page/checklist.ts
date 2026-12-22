@@ -53,6 +53,8 @@ export interface AgentResult {
 }
 
 export interface Item {
+  /** A run item's id: the page stores its state under it. Unset in a markdown checklist, which uses positions. */
+  id?: string;
   text: string;
   children: Item[];
   /**
@@ -180,7 +182,7 @@ export function itemIndex(list: Checklist): IndexedItem[] {
   const out: IndexedItem[] = [];
   const walk = (items: Item[], prefix: string, section: string, depth: number) =>
     items.forEach((item, i) => {
-      const id = `${prefix}.${i}`;
+      const id = item.id ?? `${prefix}.${i}`;
       out.push({ id, section, text: item.text, depth, agent: item.agent });
       walk(item.children, id, section, depth + 1);
     });
@@ -407,17 +409,17 @@ function renderAgent(result: AgentResult, ctx: RenderContext): string {
   }${evidence}${recording}</div>`;
 }
 
-function renderItems(items: Item[], prefix: string, ctx: RenderContext): string {
+function renderItems(items: Item[], prefix: string, ctx: RenderContext, depth = 0): string {
   if (!items.length) {
     return "";
   }
   const rows = items.map((item, i) => {
-    const id = `${prefix}.${i}`;
+    const id = item.id ?? `${prefix}.${i}`;
     const a = item.agent;
     // Progress is stored by id; data-text carries the raw markdown for the
     // copied summary.
     const data = [
-      `data-id="${id}"`,
+      `data-id="${escapeHtml(id)}" data-depth="${depth}"`,
       `data-text="${escapeHtml(item.text)}"`,
       a ? `data-agent="${a.status}" data-agent-note="${escapeHtml(a.note)}"` : "",
       a?.startDone ? `data-start-done="1"` : "",
@@ -444,7 +446,7 @@ function renderItems(items: Item[], prefix: string, ctx: RenderContext): string 
   ${a ? renderAgent(a, ctx) : ""}
   ${item.steps?.length ? `<ol class="how">${item.steps.map((s) => `<li>${inline(s)}</li>`).join("")}</ol>` : ""}
   <textarea class="note" placeholder="What you saw: ids, steps, anything odd" hidden></textarea>
-  ${renderItems(item.children, id, ctx)}
+  ${renderItems(item.children, id, ctx, depth + 1)}
 </li>`;
   });
   return `<ul>${rows.join("\n")}</ul>`;
@@ -830,7 +832,7 @@ ${sections}
     for (const s of sectionsEl) {
       lines.push('### ' + s.dataset.heading);
       for (const li of s.querySelectorAll('li[data-id]')) {
-        const depth = li.dataset.id.split('.').length - 2;
+        const depth = Number(li.dataset.depth);
         const st = state[li.dataset.id] || {};
         lines.push('  '.repeat(depth) + '- [' + (st.done ? 'x' : ' ') + '] ' + li.dataset.text + (st.skipped ? ' (skipped)' : st.problem ? ' (problem)' : ''));
         if (li.dataset.agent) lines.push('  '.repeat(depth + 1) + '> ' + AGENT + ' (' + li.dataset.agent + '): ' + li.dataset.agentNote);

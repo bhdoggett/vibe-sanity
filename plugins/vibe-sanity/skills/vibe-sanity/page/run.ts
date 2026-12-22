@@ -6,7 +6,7 @@
  *
  *   run.json         this schema (schema_version 1)
  *   evidence/        recordings, screenshots, command logs
- *   page-state.json  the person's ticks and notes, written by `serve`
+ *   page-state.json  the person's ticks and notes by item id, written by `serve`
  *   report.md        written by `report`
  *
  * An agent with a shell can edit run.json directly, so the rules here are
@@ -363,6 +363,28 @@ function runMeta(run: Run, repo?: string): string[] {
   ];
 }
 
+const POSITIONAL = /^\d+(\.\d+)*$/;
+
+/**
+ * A run's page state keyed by item id. Before 1.2 the page keyed it by
+ * position ("<section>.<item>"); such a state is mapped through the run's
+ * current sections, and keys that name no item are dropped. A state is only
+ * read as positional when every key looks positional and none is an item id
+ * (ids may be digits). Anything else is returned as it is.
+ */
+export function pageStateForRun(run: Run, state: PageState): PageState {
+  const keys = Object.keys(state);
+  const ids = new Set(allRunItems(run).map((i) => i.id));
+  if (!keys.length || !keys.every((k) => POSITIONAL.test(k)) || keys.some((k) => ids.has(k))) return state;
+  const out: PageState = {};
+  for (const k of keys) {
+    const [si, ii, ...rest] = k.split(".").map(Number);
+    const id = rest.length ? undefined : run.sections[si]?.items[ii]?.id;
+    if (id !== undefined) out[id] = state[k];
+  }
+  return out;
+}
+
 /** The run as the page's checklist, with each item's status as its agent result. */
 export function runToChecklist(run: Run, dir: string, head: string, opts: { repo?: string } = {}): Checklist {
   return {
@@ -401,6 +423,7 @@ export function runToChecklist(run: Run, dir: string, head: string, opts: { repo
           }
           : undefined;
         return {
+          id: it.id,
           text: label ? `**${label}:** ${it.text}` : it.text,
           children: [],
           ...(it.steps?.length ? { steps: it.steps } : {}),
@@ -460,10 +483,11 @@ export interface Report {
  */
 export function buildReport(run: Run, state: PageState, head: string, headDirty: boolean, opts: { repo?: string } = {}): Report {
   const items: ReportItem[] = [];
-  for (const [si, s] of run.sections.entries()) {
-    for (const [ii, item] of s.items.entries()) {
-      // The page stores each item under "<section>.<item>", as itemIndex numbers them.
-      const saved = state[`${si}.${ii}`];
+  const byId = pageStateForRun(run, state);
+  for (const s of run.sections) {
+    for (const item of s.items) {
+      // The page stores each item under its id.
+      const saved = byId[item.id];
       // A mark the page filled in from the verifier's status is not the person's.
       const person = saved && !saved.seeded ? saved : undefined;
       let bucket: Bucket;

@@ -15,7 +15,7 @@ import { dirname, join } from "node:path";
 import { parsePageState } from "./checklist.ts";
 import type { PageState } from "./checklist.ts";
 import { repoId } from "./git.ts";
-import { runFolderName } from "./run.ts";
+import { pageStateForRun, runFolderName } from "./run.ts";
 import type { Run } from "./run.ts";
 
 export interface SavedRunInfo {
@@ -96,9 +96,9 @@ function readSavedRun(dir: string): Run | undefined {
 /** The run with a `person` evidence entry on each item the person ticked done. Does not touch the original. */
 function withPersonTicks(run: Run, state: PageState): Run {
   const copy = structuredClone(run);
-  copy.sections.forEach((section, si) => {
-    section.items.forEach((item, ii) => {
-      const tick = state[`${si}.${ii}`];
+  copy.sections.forEach((section) => {
+    section.items.forEach((item) => {
+      const tick = state[item.id];
       if (!tick || tick.done !== true || tick.seeded === true) return;
       if (item.evidence.some((e) => e.kind === "person")) return;
       item.evidence.push({
@@ -127,7 +127,7 @@ export class LocalHistoryStore implements HistoryStore {
   save(runDir: string): void {
     const run = readSavedRun(runDir);
     if (!run) throw new Error(`No readable run.json in ${runDir}; nothing to save`);
-    const state = parsePageState(readJson(join(runDir, "page-state.json"))) ?? {};
+    const state = pageStateForRun(run, parsePageState(readJson(join(runDir, "page-state.json"))) ?? {});
     const name = runFolderName(run.branch, run.commit);
     const target = join(this.runsDir(), name);
     const temp = join(this.runsDir(), `.tmp-${name}-${randomBytes(4).toString("hex")}`);
@@ -195,7 +195,7 @@ export class LocalHistoryStore implements HistoryStore {
     const dir = join(this.runsDir(), name);
     const run = readSavedRun(dir);
     if (!run) return undefined;
-    const state = parsePageState(readJson(join(dir, "page-state.json"))) ?? {};
+    const state = pageStateForRun(run, parsePageState(readJson(join(dir, "page-state.json"))) ?? {});
     return { run, state, dir };
   }
 

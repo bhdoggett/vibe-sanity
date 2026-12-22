@@ -23,6 +23,7 @@ import {
   type EvidenceOrigin,
   loadRun,
   newRun,
+  pageStateForRun,
   type Report,
   reportMarkdown,
   type Run,
@@ -139,12 +140,15 @@ function itemProblems(run: Run, dir: string, id: string): string[] {
   return validateRun(run, { dir }).filter((p) => p.startsWith(`item ${id}:`) || p.startsWith(`item ${id} `));
 }
 
-function readState(dir: string): PageState {
+/** The person's saved state, keyed by item id; an older positional file is mapped through `run`. */
+function readState(dir: string, run?: Run): PageState {
+  let state: PageState;
   try {
-    return parsePageState(JSON.parse(readFileSync(join(dir, "page-state.json"), "utf8"))) ?? {};
+    state = parsePageState(JSON.parse(readFileSync(join(dir, "page-state.json"), "utf8"))) ?? {};
   } catch {
     return {};
   }
+  return run ? pageStateForRun(run, state) : state;
 }
 
 // ---------- init ----------
@@ -570,7 +574,7 @@ export function cmdHistory(args: Args): number {
 export function cmdReport(args: Args): number {
   const dir = runDir(args.positional[0] ?? ".");
   const run = loadRunChecked(dir);
-  const md = writeReport(dir, run, readState(dir));
+  const md = writeReport(dir, run, readState(dir, run));
   saveOrWarn(dir);
   process.stdout.write(md);
   console.error(`\nWrote ${join(dir, "report.md")}`);
@@ -669,7 +673,7 @@ export async function cmdServeRun(args: Args, agent: string): Promise<number> {
       return fresh ? runToChecklist(fresh, dir, g.commit, { repo }) : null;
     },
     agent,
-    initial: readState(dir),
+    initial: readState(dir, run),
     port: str(args, "port") !== undefined ? Number(str(args, "port")) : undefined,
     open: !args.flags["no-open"],
     timeoutHours: Number(str(args, "timeout-hours") ?? 12),
@@ -679,9 +683,12 @@ export async function cmdServeRun(args: Args, agent: string): Promise<number> {
       writeFileSync(servingFile, JSON.stringify(info, null, 2) + "\n");
     },
     save: async (state, finished) => {
-      writeFileSync(join(dir, "page-state.json"), JSON.stringify({ ...state }, null, 2));
+      // Keyed by item id; a page still sending positions (an old tab) is mapped.
+      const fresh = current();
+      const byId = pageStateForRun(fresh, state);
+      writeFileSync(join(dir, "page-state.json"), JSON.stringify({ ...byId }, null, 2));
       if (finished) writeFileSync(join(dir, "finished"), new Date().toISOString() + "\n");
-      writeReport(dir, current(), state);
+      writeReport(dir, fresh, byId);
       if (finished) saveOrWarn(dir);
     },
     }));
@@ -690,7 +697,7 @@ export async function cmdServeRun(args: Args, agent: string): Promise<number> {
     process.off("SIGINT", onSignal);
     process.off("SIGTERM", onSignal);
   }
-  console.log(serveSummary(how, buildReport(current(), readState(dir), g.commit, g.dirty).counts, join(dir, "report.md")));
+  console.log(serveSummary(how, buildReport(current(), readState(dir, run), g.commit, g.dirty).counts, join(dir, "report.md")));
   return 0;
 }
 

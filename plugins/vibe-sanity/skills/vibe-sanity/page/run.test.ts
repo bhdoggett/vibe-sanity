@@ -478,3 +478,44 @@ test("docs: SKILL.md names every run status, and the README the after-release ch
   assert.match(readme, /`after_release`/);
   assert.match(readme, /same URL/);
 });
+
+// ---- page state keyed by item id ----
+
+test("report: a tick on an item stays on it when an item is inserted before it", () => {
+  const state = { b: { done: true, note: "looked fine" } };
+  const before = buildReport(makeRun([item("a"), item("b")]), state, C1, false);
+  const after = buildReport(makeRun([item("a"), item("new"), item("b")]), state, C1, false);
+  for (const rep of [before, after]) {
+    const b = rep.items.find((i) => i.item.id === "b")!;
+    assert.equal(b.bucket, "passed");
+    assert.equal(b.personNote, "looked fine");
+    assert.equal(rep.counts.passed, 1);
+  }
+  assert.equal(after.items.find((i) => i.item.id === "new")!.bucket, "needs_person");
+});
+
+test("pageStateForRun: positional state maps to item ids through the run; unresolved keys drop", async () => {
+  const { pageStateForRun } = await import("./run.ts");
+  const run = makeRun([item("a"), item("b")], { sections: [{ heading: "One", items: [item("a"), item("b")] }, { heading: "Two", items: [item("c")] }] });
+  assert.deepEqual(
+    pageStateForRun(run, { "0.1": { done: true }, "1.0": { note: "n" }, "0.7": { done: true }, "3.0": { done: true } }),
+    { b: { done: true }, c: { note: "n" } },
+  );
+  // Already keyed by id: unchanged.
+  assert.deepEqual(pageStateForRun(run, { b: { done: true } }), { b: { done: true } });
+  // An id that looks positional is an id: never migrated.
+  const digits = makeRun([item("0"), item("1")]);
+  assert.deepEqual(pageStateForRun(digits, { "0": { done: true }, "0.1": { done: true } }), { "0": { done: true }, "0.1": { done: true } });
+  assert.deepEqual(pageStateForRun(digits, {}), {});
+});
+
+test("page: a run's items are keyed by id; a markdown checklist's by position", () => {
+  const list = runToChecklist(makeRun([item("lock-route"), item("b")]), "/run", C1);
+  assert.equal(list.sections[0].items[0].id, "lock-route");
+  const html = renderHtml(list, { served: true });
+  assert.ok(html.includes('data-id="lock-route"'));
+  assert.ok(html.includes('data-id="b"'));
+  assert.ok(!html.includes('data-id="0.0"'));
+  // The browser's unsaved copy is replayed whatever the keys are.
+  assert.ok(html.includes("KEY + ':unsaved'"));
+});

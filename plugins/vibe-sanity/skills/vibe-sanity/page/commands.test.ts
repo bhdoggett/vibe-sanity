@@ -508,3 +508,25 @@ test("report and render name the repo: the folder name when there is no origin",
   assert.ok(html.includes(`<title>Lock toggle · ${name}</title>`));
   assert.match(html, new RegExp(`<p class="meta">${name} · branch feature/lock · [0-9a-f]{7} · \\d{4}-\\d{2}-\\d{2}</p>`));
 });
+
+test("serve migrates positional page-state.json to item ids, and ticks follow their item", async () => {
+  const { repo, dir } = setup();
+  writeFileSync(join(dir, "page-state.json"), JSON.stringify({ "0.1": { done: true, note: "toggle ok" } }));
+  const s = await startServe(repo, dir, "--port", "0");
+  try {
+    // Written back on the first save, which serve makes on start.
+    assert.deepEqual(JSON.parse(readFileSync(join(dir, "page-state.json"), "utf8")), { "lock-toggle": { done: true, note: "toggle ok" } });
+    assert.deepEqual(await (await fetch(new URL("state", s.url))).json(), { "lock-toggle": { done: true, note: "toggle ok" } });
+    // An item inserted before it: the tick stays on lock-toggle.
+    const run = readRun(dir);
+    run.sections[0].items.unshift({ id: "first", text: "A new first check", origin: "found-while-verifying", evidence: [] });
+    writeFileSync(join(dir, "run.json"), JSON.stringify(run, null, 2));
+    assert.equal((await s.put({ "lock-toggle": { done: true, note: "toggle ok" } })).status, 204);
+    assert.match(readFileSync(join(dir, "report.md"), "utf8"), /### Passed \(1\)\n\n- Lock toggle turns off/);
+    assert.equal((await s.finish()).status, 204);
+    assert.equal(await s.exited, 0, s.io.err);
+  } finally {
+    s.stop();
+  }
+  assert.match(s.io.out, /Done: 0 failed, 3 need a person, 1 passed, 0 skipped\./);
+});
