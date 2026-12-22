@@ -150,7 +150,7 @@ test("evidence files must be inside the run folder and match their sha256", () =
 
 test("evidence needs an origin, a commit, and no secrets", () => {
   const p = problems(makeRun([
-    item("a", { status: "fail", evidence: [ev("http", { origin: "person" as "verifier", commit: "nope" })] }),
+    item("a", { status: "fail", evidence: [ev("http", { origin: "robot" as "verifier", commit: "nope" })] }),
     item("b", { status: "fail", evidence: [ev("http", { text: "Authorization: Bearer abcdefghijkl" })] }),
   ]));
   assert.ok(p.some((x) => x.startsWith("item a evidence 1: origin must be")));
@@ -249,4 +249,140 @@ test("a run's steps are instructions under the check, not checkboxes or progress
   assert.match(html, /<ol class="how"><li>Open e2e_1<\/li><li>Turn <strong>Lock<\/strong> off<\/li><\/ol>/);
   assert.equal((html.match(/<li data-id=/g) ?? []).length, 1, "one checkbox: the check itself");
   assert.equal((html.match(/type="checkbox"/g) ?? []).length, 1);
+});
+
+test("paths, carried, since and retired are checked for shape", () => {
+  const ok = makeRun([item("a", { paths: ["src/a.ts", "src/b/**"] })], { since: "v0.24.0", retired: [{ id: "old", text: "Old check", reason: "feature removed" }] });
+  assert.deepEqual(validateRun(ok, { dir: runDirWith(), files: false }), []);
+  const bad = makeRun([item("a", { paths: [""] as any, carried: { run: "", branch: "x", commit: "nope" } as any })], { since: "" as any, retired: [{ id: "x" }] as any });
+  const p = validateRun(bad, { dir: runDirWith(), files: false });
+  assert.ok(p.some((x) => x.startsWith("item a: paths must be")));
+  assert.ok(p.some((x) => x.startsWith("item a: carried")));
+  assert.ok(p.some((x) => x.startsWith("run: since")));
+  assert.ok(p.some((x) => x.startsWith("run: retired")));
+});
+
+test("person evidence is only allowed on carried items or in a snapshot", () => {
+  const tick = ev("person", { origin: "person", summary: "Ticked done by a person", text: undefined });
+  const loose = makeRun([item("a", { status: "needs_human", note: "looks", evidence: [tick] })]);
+  assert.ok(validateRun(loose, { dir: runDirWith(), files: false }).some((x) => x.includes("person evidence")));
+  assert.deepEqual(validateRun(loose, { dir: runDirWith(), files: false, snapshot: true }), []);
+  const carried = makeRun([item("a", { status: "needs_human", note: "looks", evidence: [tick], paths: ["a"], carried: { run: "f-1111111", branch: "f", commit: C1 } })], { since: "v1" });
+  assert.deepEqual(validateRun(carried, { dir: runDirWith(), files: false }), []);
+});
+
+const carriedFrom = { run: "f-1111111", branch: "f", pr: 7, commit: C1 };
+const personTick = (): Evidence => ({ kind: "person", origin: "person", summary: "Ticked done by a person", commit: C1 });
+
+test("report: carried passes get their own section and summary", () => {
+  const run = makeRun([item("c", { status: "pass", evidence: [ev("http")], paths: ["a"], carried: carriedFrom })], { since: "v1" });
+  const rep = buildReport(run, {}, C1, false);
+  assert.equal(rep.items[0].bucket, "carried");
+  assert.equal(rep.counts.carried, 1);
+  assert.equal(rep.counts.passed, 0);
+  const md = reportMarkdown(rep);
+  assert.match(md, /\*\*0 failed · 0 need a person · 1 passed \(1 carried over\) · 0 skipped\*\*/);
+  assert.ok(md.indexOf("### Passed (0)") < md.indexOf("### Carried over (1)"));
+  assert.match(md, /passed on `1111111` \(PR #7\)/);
+  // A seeded page mark is not the person's.
+  assert.equal(buildReport(run, { "0.0": { done: true, seeded: true } }, C1, false).items[0].bucket, "carried");
+  // No carried items: wording unchanged, and a run without `since` has no such section.
+  assert.doesNotMatch(reportMarkdown(buildReport(makeRun([item("p", { status: "pass", evidence: [ev("http")] })]), {}, C1, false)), /carried|Carried/);
+});
+
+test("report: a carried covered check still needs a person", () => {
+  const run = makeRun([item("c", { status: "covered", paths: ["a"], carried: carriedFrom })], { since: "v1" });
+  const rep = buildReport(run, {}, C1, false);
+  assert.equal(rep.items[0].bucket, "needs_person");
+  assert.equal(rep.counts.passed, 0);
+  assert.match(reportMarkdown(rep), /carried over from PR #7/);
+});
+
+test("report: a carried person tick is carried over unless the person unticks it", () => {
+  const run = makeRun([item("t", { status: "needs_human", evidence: [personTick()], paths: ["a"], carried: carriedFrom })], { since: "v1" });
+  for (const state of [{}, { "0.0": { done: true, seeded: true } }]) {
+    const rep = buildReport(run, state, C1, false);
+    assert.equal(rep.items[0].bucket, "carried");
+    assert.equal(rep.items[0].decidedBy, "person: checked on 1111111 (carried over from PR #7)");
+    assert.equal(rep.counts.carried, 1);
+    assert.equal(rep.counts.passed, 0);
+    assert.equal(rep.counts.person_checked, 1);
+    const md = reportMarkdown(rep);
+    assert.match(md, /\*\*0 failed · 0 need a person · 1 passed \(1 carried over\) · 0 skipped\*\* · 1 not covered · 1 decided by a person/);
+    assert.match(md, /### Passed \(0\)/);
+    assert.match(md, /### Carried over \(1\)\n\n- Check t\n  _ticked by a person on `1111111` \(PR #7\); evidence: person_/);
+  }
+  assert.equal(buildReport(run, { "0.0": { done: false } }, C1, false).items[0].bucket, "needs_person");
+  assert.equal(buildReport(run, { "0.0": { problem: true } }, C1, false).items[0].bucket, "failed");
+});
+
+test("report: retired checks are listed only when there are some", () => {
+  const run = makeRun([], { since: "v1", retired: [{ id: "old", text: "Old check", reason: "feature removed" }] });
+  const md = reportMarkdown(buildReport(run, {}, C1, false));
+  assert.match(md, /### Retired \(1\)\n\n- Old check: feature removed/);
+  assert.doesNotMatch(reportMarkdown(buildReport(makeRun([]), {}, C1, false)), /Retired/);
+});
+
+test("page: carried badge, started ticks and the retired list", () => {
+  const run = makeRun([
+    item("c", { status: "pass", evidence: [ev("http")], paths: ["a"], carried: carriedFrom }),
+    item("t", { status: "needs_human", evidence: [personTick()], paths: ["a"], carried: { ...carriedFrom, pr: undefined, branch: "feat/x" } }),
+    item("n", { status: "covered", paths: ["a"], carried: carriedFrom }),
+  ], { since: "v1", retired: [{ id: "old", text: "Old check", reason: "feature removed" }] });
+  const list = runToChecklist(run, "/run", C1);
+  const [c, t, n] = list.sections[0].items.map((i) => i.agent!);
+  assert.equal(c.carried, "Carried over from PR #7");
+  assert.equal(t.carried, "Carried over from feat/x");
+  assert.ok(c.startDone && t.startDone && !n.startDone);
+  assert.deepEqual(list.retired, [{ text: "Old check", reason: "feature removed" }]);
+  const html = renderHtml(list);
+  assert.match(html, /<span class="badge badge-carried">Carried over from PR #7<\/span>/);
+  assert.equal(html.match(/data-start-done="1"/g)?.length, 2);
+  assert.match(html, /<details class="retired">\s*<summary>Retired checks <span class="count">1<\/span><\/summary>\s*<ul><li>Old check: feature removed<\/li><\/ul>/);
+  assert.doesNotMatch(html, /<details class="retired" open/);
+  assert.doesNotMatch(renderHtml(runToChecklist(makeRun([]), "/run", C1)), /class="retired"/);
+});
+
+// ---- final review fixes ----
+
+test("carried is refused on a run without since", () => {
+  const carried = { run: "f-1111111", branch: "f", commit: C1 };
+  const run = makeRun([item("a", { status: "pass", evidence: [ev("http")], paths: ["a"], carried })]);
+  assert.ok(validateRun(run, { dir: runDirWith(), files: false }).includes("item a: carried is only valid in a release run (one started with `init --since`)"));
+  // Snapshots get no pass for carried.
+  assert.ok(validateRun(run, { dir: runDirWith(), files: false, snapshot: true }).some((x) => x.startsWith("item a: carried is only valid")));
+  assert.deepEqual(validateRun({ ...run, since: "v1" }, { dir: runDirWith(), files: false }), []);
+});
+
+test("person evidence without since is refused outside snapshots, even on a carried item", () => {
+  const tick = ev("person", { origin: "person", summary: "Ticked done by a person", text: undefined });
+  const carried = { run: "f-1111111", branch: "f", commit: C1 };
+  const run = makeRun([item("a", { status: "needs_human", note: "looks", evidence: [tick], paths: ["a"], carried })]);
+  const p = validateRun(run, { dir: runDirWith(), files: false });
+  assert.ok(p.includes("item a evidence 1: person evidence is only valid on a carried item in a release run"), p.join("\n"));
+  const plain = makeRun([item("a", { status: "needs_human", note: "looks", evidence: [tick] })]);
+  assert.deepEqual(validateRun(plain, { dir: runDirWith(), files: false, snapshot: true }), []);
+});
+
+test("report: Carried over is listed whenever something is carried, since or not", () => {
+  const run = makeRun([item("c", { status: "pass", evidence: [ev("http")], paths: ["a"], carried: carriedFrom })]);
+  const md = reportMarkdown(buildReport(run, {}, C1, false));
+  assert.match(md, /1 passed \(1 carried over\)/);
+  assert.match(md, /### Carried over \(1\)\n\n- Check c/);
+});
+
+test("report: a retired check's merged_into is redacted", () => {
+  const secret = "ghp_" + "a".repeat(36);
+  const run = makeRun([item("a")], { since: "v1", retired: [{ id: "old", text: "Old check", reason: "merged", merged_into: `new-${secret}` }] });
+  const md = reportMarkdown(buildReport(run, {}, C1, false));
+  assert.ok(!md.includes(secret));
+  assert.match(md, /- Old check: merged \(merged into new-\[redacted\]\)/);
+});
+
+test("origin person goes only with kind person, and kind person only with origin person", () => {
+  const carried = { run: "f-1111111", branch: "f", commit: C1 };
+  const check = (e: Evidence) => validateRun(makeRun([item("a", { status: "pass", evidence: [ev("http"), e], paths: ["a"], carried })], { since: "v1" }), { dir: runDirWith(), files: false });
+  assert.ok(check(ev("http", { origin: "person" })).includes("item a evidence 2: origin person is only for person evidence"));
+  assert.ok(check(ev("person", { origin: "verifier", text: undefined })).includes("item a evidence 2: person evidence must have origin person"));
+  assert.deepEqual(check(ev("person", { origin: "person", text: undefined })), []);
 });

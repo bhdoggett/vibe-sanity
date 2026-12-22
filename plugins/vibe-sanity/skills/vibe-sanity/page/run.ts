@@ -28,11 +28,11 @@ export type Status = (typeof STATUSES)[number];
 export const ITEM_ORIGINS = ["review", "found-in-review", "found-while-verifying"] as const;
 export type ItemOrigin = (typeof ITEM_ORIGINS)[number];
 
-export const EVIDENCE_KINDS = ["http", "recording", "screenshot", "command", "log", "code", "test"] as const;
+export const EVIDENCE_KINDS = ["http", "recording", "screenshot", "command", "log", "code", "test", "person"] as const;
 export type EvidenceKind = (typeof EVIDENCE_KINDS)[number];
 
 /** Who produced a piece of evidence. A person's evidence is their tick, kept in page-state.json. */
-export const EVIDENCE_ORIGINS = ["reviewer", "verifier", "runner", "implementer"] as const;
+export const EVIDENCE_ORIGINS = ["reviewer", "verifier", "runner", "implementer", "person"] as const;
 export type EvidenceOrigin = (typeof EVIDENCE_ORIGINS)[number];
 
 export const SURFACES = ["ui", "api", "cli", "other"] as const;
@@ -73,6 +73,26 @@ export interface RunItem {
   status?: Status;
   note?: string;
   evidence: Evidence[];
+  /** Git pathspecs this check depends on; used to decide whether a later run can carry it. */
+  paths?: string[];
+  /** Set when the check was carried over from an earlier run instead of run again. */
+  carried?: Carried;
+}
+
+/** Where a carried check was last checked. */
+export interface Carried {
+  run: string;
+  branch: string;
+  pr?: number;
+  commit: string;
+}
+
+/** A check from the earlier run that no longer applies. */
+export interface Retired {
+  id: string;
+  text: string;
+  reason: string;
+  merged_into?: string;
 }
 
 export interface RunSection {
@@ -104,6 +124,10 @@ export interface Run {
   sections: RunSection[];
   /** Checks the reviewer ranked below the cut, one line each. Required, may be empty. */
   not_covered: string[];
+  /** For a release run: the git ref it started from. */
+  since?: string;
+  /** Checks from the earlier run that were dropped, with the reason. */
+  retired?: Retired[];
 }
 
 export interface ValidateOptions {
@@ -111,6 +135,8 @@ export interface ValidateOptions {
   dir: string;
   /** Check that evidence files exist and match their sha256. Default true. */
   files?: boolean;
+  /** True when validating a store snapshot, which may hold a person's tick anywhere. */
+  snapshot?: boolean;
 }
 
 const ID = /^[a-z0-9][a-z0-9-]*$/;
@@ -156,11 +182,22 @@ export function validateRun(raw: unknown, opts: ValidateOptions): string[] {
   } else if (run.not_covered.some((x) => !isText(x))) {
     p("run", "not_covered entries must be non-empty text");
   }
+  if (run.since !== undefined && !isText(run.since)) p("run", "since must be the git ref the release run started from");
+  if (
+    run.retired !== undefined &&
+    (!Array.isArray(run.retired) ||
+      run.retired.some((r: any) => !r || typeof r !== "object" || !isText(r.id) || !isText(r.text) || !isText(r.reason) ||
+        (r.merged_into !== undefined && !isText(r.merged_into))))
+  ) {
+    p("run", "retired entries need id, text and reason");
+  }
   if (!Array.isArray(run.sections)) {
     p("run", "sections must be an array");
     return problems;
   }
 
+  // Only a release run may carry a check or hold a person's tick.
+  const release = isText(run.since);
   const ids = new Set<string>();
   let count = 0;
   run.sections.forEach((s: any, si: number) => {
@@ -184,6 +221,17 @@ export function validateRun(raw: unknown, opts: ValidateOptions): string[] {
       if (it.surface !== undefined && !SURFACES.includes(it.surface)) p(at, `surface must be one of ${SURFACES.join(", ")}`);
       if (it.status !== undefined && !STATUSES.includes(it.status)) p(at, `status must be one of ${STATUSES.join(", ")}`);
       if (it.note !== undefined && typeof it.note !== "string") p(at, "note must be text");
+      if (it.paths !== undefined && (!Array.isArray(it.paths) || it.paths.some((x: unknown) => !isText(x)))) {
+        p(at, "paths must be a list of git pathspecs (non-empty text)");
+      }
+      const c = it.carried;
+      if (c !== undefined) {
+        const okPr = c?.pr === undefined || (Number.isInteger(c.pr) && c.pr > 0);
+        if (!c || typeof c !== "object" || !isText(c.run) || !isText(c.branch) || typeof c.commit !== "string" || !SHA.test(c.commit) || !okPr) {
+          p(at, "carried needs run, branch and the commit as a git sha");
+        }
+        if (!release) p(at, "carried is only valid in a release run (one started with `init --since`)");
+      }
       if (!Array.isArray(it.evidence)) return p(at, "evidence must be an array ([] when there is none)");
 
       const kinds = new Set<string>();
@@ -193,13 +241,17 @@ export function validateRun(raw: unknown, opts: ValidateOptions): string[] {
         if (!EVIDENCE_KINDS.includes(e.kind)) return p(ew, `kind must be one of ${EVIDENCE_KINDS.join(", ")}`);
         kinds.add(e.kind);
         if (!EVIDENCE_ORIGINS.includes(e.origin)) p(ew, `origin must be one of ${EVIDENCE_ORIGINS.join(", ")}`);
+        if (e.origin === "person" && e.kind !== "person") p(ew, "origin person is only for person evidence");
+        if (e.kind === "person" && e.origin !== "person") p(ew, "person evidence must have origin person");
         if (!isText(e.summary)) p(ew, "summary is required");
         if (typeof e.commit !== "string" || !SHA.test(e.commit)) p(ew, "commit must be the git sha it was taken on");
         if (e.text !== undefined && typeof e.text !== "string") p(ew, "text must be text");
         if (typeof e.text === "string" && redact(e.text) !== e.text) p(ew, "text holds what looks like a secret; redact it");
         const fileKind = e.kind === "recording" || e.kind === "screenshot";
         if (fileKind && !isText(e.path)) p(ew, `${e.kind} evidence needs a path`);
-        if (!fileKind && !isText(e.path) && !isText(e.text)) p(ew, "needs text or a path");
+        const personal = e.kind === "person" || e.origin === "person";
+        if (personal && !opts.snapshot && (!it.carried || !release)) p(ew, "person evidence is only valid on a carried item in a release run");
+        if (!fileKind && e.kind !== "person" && !isText(e.path) && !isText(e.text)) p(ew, "needs text or a path");
         if (e.kind === "command" && (!isText(e.command) || typeof e.exit_code !== "number")) {
           p(ew, "command evidence needs command and exit_code; use `cli.ts run -- <command>`");
         }
@@ -288,6 +340,16 @@ const ORIGIN_LABEL: Record<ItemOrigin, string> = {
   "found-while-verifying": "Found while verifying",
 };
 
+/** Where a carried check came from, for people: "PR #7", or the branch without a PR. */
+function carriedFrom(c: Carried): string {
+  return c.pr ? `PR #${c.pr}` : c.branch;
+}
+
+/** A carried item whose result is a person's tick from the earlier run. */
+function isCarriedTick(it: RunItem): boolean {
+  return !!it.carried && it.evidence.some((e) => e.kind === "person");
+}
+
 /** The run as the page's checklist, with each item's status as its agent result. */
 export function runToChecklist(run: Run, dir: string, head: string): Checklist {
   return {
@@ -297,6 +359,7 @@ export function runToChecklist(run: Run, dir: string, head: string): Checklist {
       ...(run.roles.separate ? [] : ["Roles run in one context: the reviewer was not independent of the implementer."]),
     ],
     notCovered: run.not_covered,
+    ...(run.retired?.length ? { retired: run.retired.map((r) => ({ text: r.text, reason: r.reason })) } : {}),
     sections: run.sections.map((s) => ({
       heading: s.heading,
       notes: s.note ? [s.note] : [],
@@ -310,13 +373,15 @@ export function runToChecklist(run: Run, dir: string, head: string): Checklist {
         const recordings = it.evidence.filter((e) => e.kind === "recording" && e.path);
         const gif = recordings.find((e) => e.path!.endsWith(".gif"));
         const video = recordings.find((e) => !e.path!.endsWith(".gif"));
-        const agent: AgentResult | undefined = it.status
+        const agent: AgentResult | undefined = it.status || it.carried
           ? {
-            status: it.status,
+            status: it.status ?? "needs_human",
             note: [it.note ?? "", marks.length ? `(${marks.join(", ")})` : ""].filter(Boolean).join(" "),
             evidence: it.evidence.length ? evidenceText(it) : undefined,
             gif: gif ? join(dir, gif.path!) : undefined,
             video: video ? join(dir, video.path!) : undefined,
+            ...(it.carried ? { carried: `Carried over from ${carriedFrom(it.carried)}` } : {}),
+            ...(it.carried && (it.status === "pass" || isCarriedTick(it)) ? { startDone: true } : {}),
           }
           : undefined;
         return {
@@ -341,7 +406,7 @@ function evidenceText(it: RunItem): string {
 
 // ---------- the report ----------
 
-export type Bucket = "failed" | "needs_person" | "passed" | "skipped";
+export type Bucket = "failed" | "needs_person" | "passed" | "carried" | "skipped";
 
 export interface ReportItem {
   item: RunItem;
@@ -358,7 +423,8 @@ export interface Report {
   head: string;
   headDirty: boolean;
   items: ReportItem[];
-  counts: Record<Bucket, number> & { not_covered: number; total: number; person_checked: number };
+  /** `carried` is only present when some check was carried over, so other reports are unchanged. */
+  counts: Record<Exclude<Bucket, "carried">, number> & { carried?: number; not_covered: number; total: number; person_checked: number };
 }
 
 /**
@@ -380,9 +446,14 @@ export function buildReport(run: Run, state: PageState, head: string, headDirty:
       if (person?.problem) [bucket, decidedBy] = ["failed", "person: problem"];
       else if (person?.done) [bucket, decidedBy] = ["passed", "person: checked"];
       else if (person?.skipped) [bucket, decidedBy] = ["skipped", "person: skipped"];
-      else {
+      else if (isCarriedTick(item)) {
+        // The earlier run's tick holds until the person unticks it here.
+        if (person?.done === false) [bucket, decidedBy] = ["needs_person", "carried tick unticked"];
+        else [bucket, decidedBy] = ["carried", `person: checked on ${item.carried!.commit.slice(0, 7)} (carried over from ${carriedFrom(item.carried!)})`];
+      } else {
         const st = item.status;
-        bucket = st === "pass" ? "passed" : st === "fail" ? "failed" : st === "skip" ? "skipped" : "needs_person";
+        bucket = st === "pass" ? (item.carried ? "carried" : "passed")
+          : st === "fail" ? "failed" : st === "skip" ? "skipped" : "needs_person";
         decidedBy = st ? `verifier: ${st}` : "not run";
       }
       items.push({
@@ -406,6 +477,7 @@ export function buildReport(run: Run, state: PageState, head: string, headDirty:
       needs_person: count("needs_person"),
       passed: count("passed"),
       skipped: count("skipped"),
+      ...(count("carried") ? { carried: count("carried") } : {}),
       not_covered: run.not_covered.length,
       total: items.length,
       person_checked: items.filter((i) => i.decidedBy.startsWith("person")).length,
@@ -432,11 +504,22 @@ function reportLine(r: ReportItem, link: EvidenceLink): string {
     r.mark.olderCommit ? `checked on ${r.mark.olderCommit}` : "",
     r.mark.dirty ? "uncommitted changes" : "",
   ].filter(Boolean);
-  const status = it.status ? STATUS_LABEL[it.status] : "not run";
+  let status = it.status ? STATUS_LABEL[it.status] : "not run";
+  const carriedTick = r.bucket === "carried" && isCarriedTick(it);
+  if (carriedTick) {
+    status = `ticked by a person on \`${it.carried!.commit.slice(0, 7)}\` (${carriedFrom(it.carried!)})`;
+  } else if (it.carried) {
+    status = it.status === "pass"
+      ? `passed on \`${it.carried.commit.slice(0, 7)}\` (${carriedFrom(it.carried)})`
+      : `${status}; carried over from ${carriedFrom(it.carried)}`;
+  }
+  const decided = carriedTick ? status : r.decidedBy.startsWith("person")
+    ? r.decidedBy.includes("carried over") ? r.decidedBy : `${r.decidedBy}; verifier: ${status}`
+    : status;
   const kinds = [...new Set(it.evidence.map((e) => e.kind))];
   const parts = [
     `- ${label ? `**${label}:** ` : ""}${it.text}`,
-    `  _${r.decidedBy.startsWith("person") ? `${r.decidedBy}; verifier: ${status}` : status}${
+    `  _${decided}${
       kinds.length ? `; evidence: ${kinds.join(", ")}` : ""
     }${marks.length ? `; ${marks.join(", ")}` : ""}_`,
   ];
@@ -458,7 +541,9 @@ export function reportMarkdown(rep: Report, link: EvidenceLink = () => undefined
   const lines = [
     `## ${run.title}`,
     "",
-    `**${c.failed} failed · ${c.needs_person} need a person · ${c.passed} passed · ${c.skipped} skipped** · ${c.not_covered} not covered${
+    `**${c.failed} failed · ${c.needs_person} need a person · ${
+      c.carried ? `${c.passed + c.carried} passed (${c.carried} carried over)` : `${c.passed} passed`
+    } · ${c.skipped} skipped** · ${c.not_covered} not covered${
       c.person_checked ? ` · ${c.person_checked} decided by a person` : ""
     }`,
     "",
@@ -473,6 +558,7 @@ export function reportMarkdown(rep: Report, link: EvidenceLink = () => undefined
   section("Failed", "failed", "None.");
   section("Needs a person", "needs_person", "None.");
   section("Passed", "passed", "None.");
+  if (run.since || c.carried) section("Carried over", "carried", "None.");
   lines.push(`### Not covered (lower risk) (${run.not_covered.length})`, "");
   lines.push(
     run.not_covered.length
@@ -481,6 +567,13 @@ export function reportMarkdown(rep: Report, link: EvidenceLink = () => undefined
     "",
   );
   section("Skipped", "skipped", "None.");
+  if (run.retired?.length) {
+    lines.push(`### Retired (${run.retired.length})`, "");
+    lines.push(
+      run.retired.map((r) => `- ${redact(r.text)}: ${redact(r.reason)}${r.merged_into ? ` (merged into ${redact(r.merged_into)})` : ""}`).join("\n"),
+      "",
+    );
+  }
   lines.push("<sub>vibe-sanity: statuses need evidence, checked by the tool. It can't prove the evidence shows what the agent says it shows.</sub>", "");
   return lines.join("\n");
 }

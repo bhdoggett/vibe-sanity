@@ -13,10 +13,10 @@ import { spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { type Args, runDir } from "./commands.ts";
+import { type Args, loadRunChecked, runDir } from "./commands.ts";
 import { parsePageState } from "./checklist.ts";
 import { gitStateOrNone } from "./git.ts";
-import { allRunItems, buildReport, loadRun, reportMarkdown } from "./run.ts";
+import { allRunItems, buildReport, reportMarkdown } from "./run.ts";
 
 export const MARKER = "<!-- vibe-sanity:report -->";
 export const EVIDENCE_BRANCH = "vibe-sanity-evidence";
@@ -84,7 +84,7 @@ function evidenceRef(repo: string): { object: { sha: string } } | null {
 
 export function cmdShare(args: Args): number {
   const dir = runDir(args.positional[0] ?? ".");
-  const run = loadRun(dir);
+  const run = loadRunChecked(dir);
   const g = gitStateOrNone(dir);
   let state = {};
   try {

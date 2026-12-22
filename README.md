@@ -125,6 +125,19 @@ updates it on later shares; recordings are uploaded only with
 `--upload-evidence`, never for a fork's PR, and from a public repo only with
 `--public` as well.
 
+## Release runs
+
+`cli.ts init --since <ref>` starts a run for a release: it reuses the checks
+saved from the PRs merged since `<ref>`. A check that passed on an earlier PR
+and whose files haven't changed since comes in as "carried over". Everything
+else runs again. Saved runs live outside your repo, in
+`~/.local/share/vibe-sanity` (`$VIBE_SANITY_DATA` or `$XDG_DATA_HOME` move
+it); nothing is added to your repo. GitHub PRs are found through `gh`. For
+Bitbucket Cloud, set your email in `VIBE_SANITY_BITBUCKET_EMAIL`,
+`BITBUCKET_EMAIL` or `BB_EMAIL`, and an API token (read access to pull
+requests and repositories only) in `VIBE_SANITY_BITBUCKET_TOKEN`,
+`BITBUCKET_API_TOKEN` or the macOS keychain item `bitbucket-api-token`.
+
 ## Trust limits and privacy
 
 - The tool checks that evidence exists, is the right kind, and hasn't changed

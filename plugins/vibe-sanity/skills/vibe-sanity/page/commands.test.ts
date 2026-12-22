@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -13,8 +13,11 @@ function sh(cwd: string, cmd: string, ...args: string[]) {
   return r.stdout.trim();
 }
 
+// No test may write to the real history store: every call gets a temp one.
+const DATA = mkdtempSync(join(tmpdir(), "vs-data-"));
+
 function cli(cwd: string, env: Record<string, string>, ...args: string[]) {
-  const r = spawnSync(process.execPath, [CLI, ...args], { cwd, encoding: "utf8", env: { ...process.env, ...env } });
+  const r = spawnSync(process.execPath, [CLI, ...args], { cwd, encoding: "utf8", env: { ...process.env, VIBE_SANITY_DATA: DATA, ...env } });
   return { code: r.status, out: r.stdout, err: r.stderr };
 }
 
@@ -259,4 +262,82 @@ test("cli with no command prints the help", () => {
   assert.equal(r.code, 2);
   assert.match(r.err, /node cli\.ts add +<run> --section/);
   assert.match(r.err, /kinds: http, recording/);
+});
+
+const cantBlockWrites = process.platform === "win32" || process.getuid?.() === 0 ? "chmod can't block writes here (root or Windows)" : false;
+
+test("report saves the run to history and history list shows it", () => {
+  const { repo, dir } = setup();
+  const data = mkdtempSync(join(tmpdir(), "vs-data-"));
+  assert.match(cli(repo, { VIBE_SANITY_DATA: data }, "history", "list").out, /No saved runs for this repo\./);
+  assert.equal(cli(repo, { VIBE_SANITY_DATA: data }, "report", dir).code, 0);
+  const sha = sh(repo, "git", "rev-parse", "--short=7", "HEAD");
+  const list = cli(repo, { VIBE_SANITY_DATA: data }, "history", "list");
+  assert.equal(list.code, 0, list.err);
+  assert.match(list.out, new RegExp(`feature-lock-${sha}\\s+feature/lock\\s+${sha}\\s+Lock toggle`));
+});
+
+test("history save copies the run into the store", () => {
+  const { repo, dir } = setup();
+  const data = mkdtempSync(join(tmpdir(), "vs-data-"));
+  const r = cli(repo, { VIBE_SANITY_DATA: data }, "history", "save", dir);
+  assert.equal(r.code, 0, r.err);
+  const [id] = readdirSync(join(data, "repos"));
+  const name = readdirSync(join(data, "repos", id, "runs"))[0];
+  assert.ok(existsSync(join(data, "repos", id, "runs", name, "run.json")));
+});
+
+test("a store that can't be written warns but never fails report", { skip: cantBlockWrites }, () => {
+  const { repo, dir } = setup();
+  const data = mkdtempSync(join(tmpdir(), "vs-data-"));
+  chmodSync(data, 0o500);
+  try {
+    const r = cli(repo, { VIBE_SANITY_DATA: data }, "report", dir);
+    assert.equal(r.code, 0, r.err);
+    assert.ok(existsSync(join(dir, "report.md")));
+    assert.match(r.err, /not saved to history/);
+  } finally {
+    chmodSync(data, 0o700);
+  }
+});
+
+// ---- final review fixes ----
+
+test("serve's Done does not save a run edited invalid after it was loaded, and says why", async () => {
+  const { repo, dir } = setup();
+  const data = mkdtempSync(join(tmpdir(), "vs-data-"));
+  const child = spawn(process.execPath, [CLI, "serve", dir, "--no-open"], {
+    cwd: repo,
+    env: { ...process.env, VIBE_SANITY_DATA: data },
+  });
+  let out = "";
+  let err = "";
+  child.stdout.on("data", (d) => (out += d));
+  child.stderr.on("data", (d) => (err += d));
+  const exited = new Promise<number | null>((r) => child.on("exit", (code) => r(code)));
+  const url = await new Promise<string>((resolve, reject) => {
+    const t = setInterval(() => {
+      const m = out.match(/at (http:\/\/127\.0\.0\.1:\d+\/)/);
+      if (m) {
+        clearInterval(t);
+        resolve(m[1]);
+      }
+    }, 20);
+    child.on("exit", () => reject(new Error(`serve exited: ${err}`)));
+  });
+  // After serve loaded it: a pass with no evidence.
+  const run = readRun(dir);
+  run.sections[0].items[0].status = "pass";
+  writeFileSync(join(dir, "run.json"), JSON.stringify(run, null, 2));
+  const kill = setTimeout(() => child.kill(), 20_000);
+  try {
+    const res = await fetch(new URL("finish", url), { method: "POST", headers: { origin: url.replace(/\/$/, "") } });
+    assert.equal(res.status, 204);
+    assert.equal(await exited, 0, err);
+  } finally {
+    clearTimeout(kill);
+    child.kill();
+  }
+  assert.match(err, /Note: run not saved to history: .*run\.json is not valid \(1 problem\):\n\s+- item lock-route: pass needs evidence/);
+  assert.ok(!existsSync(join(data, "repos")) || readdirSync(join(data, "repos")).every((id) => !existsSync(join(data, "repos", id, "runs"))));
 });

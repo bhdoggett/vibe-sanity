@@ -32,3 +32,85 @@ export function gitStateOrNone(cwd: string): GitState {
     return { root: cwd, branch: "none", commit: "0000000", dirty: false };
   }
 }
+
+function gitLines(cwd: string, ...args: string[]): string[] | null {
+  const out = git(cwd, ...args);
+  return out === null ? null : out.split("\n").filter((l) => l.length > 0);
+}
+
+/** The repo's identity: its first root commit (sorted), the same in every worktree and clone. */
+export function repoId(root: string): string {
+  const roots = gitLines(root, "rev-list", "--max-parents=0", "HEAD");
+  if (!roots || roots.length === 0) throw new Error(`${root} has no commits yet; commit the work first`);
+  return [...roots].sort()[0];
+}
+
+/** Full sha of a ref, or null when it does not name a commit. */
+export function resolveRef(root: string, ref: string): string | null {
+  return git(root, "rev-parse", "--verify", "--quiet", `${ref}^{commit}`) || null;
+}
+
+/** True when `a` is `b` or sits behind it in history. */
+export function isAncestor(root: string, a: string, b: string): boolean {
+  return spawnSync("git", ["merge-base", "--is-ancestor", a, b], { cwd: root }).status === 0;
+}
+
+export function commitExists(root: string, sha: string): boolean {
+  return spawnSync("git", ["cat-file", "-e", `${sha}^{commit}`], { cwd: root }).status === 0;
+}
+
+/** Full shas reachable from `to` but not from `from`. */
+export function commitsInRange(root: string, from: string, to: string): string[] {
+  return gitLines(root, "rev-list", `${from}..${to}`) ?? [];
+}
+
+/** ISO committer date of a commit. */
+export function commitDate(root: string, sha: string): string {
+  return git(root, "log", "-1", "--format=%cI", sha) ?? "";
+}
+
+/**
+ * Files that differ between two commits under `paths`. `[]` means unchanged.
+ * `null` means unknown (no paths, a missing commit, or a git error): never carry then.
+ */
+export function pathsChanged(root: string, from: string, to: string, paths: string[]): string[] | null {
+  if (paths.length === 0 || !commitExists(root, from)) return null;
+  return gitLines(root, "diff", "--name-only", from, to, "--", ...paths);
+}
+
+/**
+ * Whether any tracked file at `commit` matches `paths`. A pathspec that matches
+ * nothing (a typo, a moved file) makes every diff look unchanged.
+ * `null` means unknown (no paths, a missing commit, or a git error).
+ */
+export function pathsMatchFiles(root: string, commit: string, paths: string[]): boolean | null {
+  if (paths.length === 0 || !commitExists(root, commit)) return null;
+  const empty = spawnSync("git", ["hash-object", "-t", "tree", "--stdin"], { cwd: root, input: "", encoding: "utf8" });
+  if (empty.status !== 0) return null;
+  // Against the empty tree, a diff lists every tracked file under the paths.
+  const r = spawnSync("git", ["diff", "--quiet", empty.stdout.trim(), commit, "--", ...paths], { cwd: root });
+  return r.status === 1 ? true : r.status === 0 ? false : null;
+}
+
+/**
+ * Whether the working tree has uncommitted changes (untracked files included)
+ * under `paths`. `null` means unknown (no paths or a git error): treat as dirty.
+ */
+export function pathsDirty(root: string, paths: string[]): boolean | null {
+  if (paths.length === 0) return null;
+  const out = git(root, "status", "--porcelain", "--untracked-files=normal", "--", ...paths);
+  return out === null ? null : out.length > 0;
+}
+
+/** First-parent commits in the range, newest first, with their subjects. */
+export function mergeMessages(root: string, from: string, to: string): { sha: string; subject: string }[] {
+  const lines = gitLines(root, "log", "--first-parent", "--format=%H%x09%s", `${from}..${to}`) ?? [];
+  return lines.map((l) => {
+    const tab = l.indexOf("\t");
+    return { sha: l.slice(0, tab), subject: l.slice(tab + 1) };
+  });
+}
+
+export function originUrl(root: string): string | null {
+  return git(root, "remote", "get-url", "origin") || null;
+}

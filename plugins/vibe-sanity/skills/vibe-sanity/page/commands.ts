@@ -8,7 +8,10 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, wr
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { type PageState, parsePageState, parseResults, renderHtml, resolvePath } from "./checklist.ts";
-import { gitState, gitStateOrNone } from "./git.ts";
+import { commitExists, type GitState, gitState, gitStateOrNone, isAncestor, pathsDirty, resolveRef } from "./git.ts";
+import { checkCarried } from "./carry.ts";
+import { buildRelease, findSources } from "./release.ts";
+import { type ReleaseStart, storeFor } from "./history.ts";
 import { redact } from "./redact.ts";
 import {
   allRunItems,
@@ -74,6 +77,53 @@ function readRaw(dir: string): Run {
   return JSON.parse(readFileSync(file, "utf8"));
 }
 
+/**
+ * Every carried-item problem for a run in `dir`: checked against the history
+ * store, and against uncommitted changes under the item's paths. Runs for a
+ * release run, a run with a carried item, or a run whose name has a start in
+ * the store; [] for any other run.
+ */
+export function carriedProblems(dir: string, run: Run): string[] {
+  if (run.since === undefined && !allRunItems(run).some((i) => i.carried !== undefined) && !hasStart(dir)) return [];
+  try {
+    const { root } = gitStateOrNone(dir);
+    if (!root) return ["this is a release run or carries a check, but it is not inside a git repo; carried items cannot be checked"];
+    const store = storeFor(root);
+    const name = basename(dir);
+    const problems = checkCarried(run, name, root, store);
+    const start = store.readStart(name);
+    for (const it of allRunItems(run).filter((i) => i.carried !== undefined)) {
+      const saved = start?.checks.find((c) => c.id === it.id)?.paths ?? [];
+      if (pathsDirty(root, saved) !== false || pathsDirty(root, it.paths ?? []) !== false) {
+        problems.push(`item ${it.id}: carried, but there are uncommitted changes under its paths; run it again`);
+      }
+    }
+    return problems;
+  } catch (e) {
+    return [`carried items could not be checked: ${(e as Error).message}`];
+  }
+}
+
+/** Whether the store holds a release run's start under this run's folder name. False on any doubt about the repo. */
+function hasStart(dir: string): boolean {
+  try {
+    const { root } = gitStateOrNone(dir);
+    return storeFor(root).readStart(basename(dir)) !== undefined;
+  } catch {
+    return false;
+  }
+}
+
+/** `loadRun`, then the carry-over checks for a release run; throws with every problem listed. */
+export function loadRunChecked(dir: string): Run {
+  const run = loadRun(dir);
+  const problems = carriedProblems(dir, run);
+  if (problems.length) {
+    throw new Error(`${join(dir, "run.json")} is not valid (${problems.length} problem${problems.length > 1 ? "s" : ""}):\n  - ${problems.join("\n  - ")}`);
+  }
+  return run;
+}
+
 function writeRaw(dir: string, run: Run): void {
   writeFileSync(join(dir, "run.json"), JSON.stringify(run, null, 2) + "\n");
 }
@@ -99,8 +149,9 @@ function readState(dir: string): PageState {
 // ---------- init ----------
 
 /** Creates the run folder for the current branch and commit, and prints its path. */
-export function cmdInit(args: Args): number {
+export async function cmdInit(args: Args): Promise<number> {
   const g = gitState(str(args, "repo") ?? process.cwd());
+  if (args.flags.since !== undefined) return initRelease(args, g);
   const root = join(g.root, ".vibe-sanity");
   const dir = join(g.root, RUNS_DIR, runFolderName(g.branch, g.commit));
   mkdirSync(join(dir, "evidence"), { recursive: true });
@@ -118,11 +169,87 @@ export function cmdInit(args: Args): number {
   return 0;
 }
 
+/**
+ * init --since <ref>: a release run filled from the saved runs of the PRs
+ * merged in <ref>..HEAD. Checks the ref before making any folder.
+ */
+async function initRelease(args: Args, g: GitState): Promise<number> {
+  const ref = str(args, "since") ?? "";
+  if (!ref) {
+    console.error("--since needs a git ref, for example the last release tag");
+    return 1;
+  }
+  const since = resolveRef(g.root, ref);
+  if (!since || !commitExists(g.root, since)) {
+    console.error(`--since ${ref} is not a commit in this repo`);
+    return 1;
+  }
+  if (!isAncestor(g.root, since, g.commit)) {
+    console.error(`--since ${ref} (${since.slice(0, 7)}) is not an ancestor of HEAD; give a ref this branch was built on`);
+    return 1;
+  }
+  const name = runFolderName(g.branch, g.commit);
+  const dir = join(g.root, RUNS_DIR, name);
+  if (existsSync(join(dir, "run.json"))) {
+    console.error(`run.json already exists for ${g.branch} at ${g.commit.slice(0, 7)}; remove ${dir} to start a release run there`);
+    return 1;
+  }
+  const store = storeFor(g.root);
+  const sources = await findSources(g.root, since, g.commit, store, process.env);
+
+  // The start goes to the store before run.json is written, and any failure
+  // takes back what this call made: never a run whose start is missing.
+  const existed = existsSync(dir);
+  let run: Run;
+  let start: ReleaseStart;
+  try {
+    mkdirSync(join(dir, "evidence"), { recursive: true });
+    const root = join(g.root, ".vibe-sanity");
+    if (!existsSync(join(root, ".gitignore"))) writeFileSync(join(root, ".gitignore"), "*\n");
+    const title = str(args, "title") ?? `${g.branch} — release since ${ref}`;
+    const base = newRun({ title, branch: g.branch, commit: g.commit, dirty: g.dirty });
+    ({ run, start } = buildRelease(base, dir, ref, sources, g.root));
+    store.writeStart(name, start);
+    writeRaw(dir, run);
+  } catch (e) {
+    if (existed) {
+      rmSync(join(dir, "run.json"), { force: true });
+      rmSync(join(dir, "evidence", "carried"), { recursive: true, force: true });
+    } else rmSync(dir, { recursive: true, force: true });
+    try {
+      store.removeStart(name);
+    } catch {
+      // Nothing more to take back.
+    }
+    console.error(`Release run not started: ${(e as Error).message}`);
+    return 1;
+  }
+
+  console.log(dir);
+  const lines = [`Release run since ${ref} (${since.slice(0, 7)}). ${sources.hostNote}.`];
+  if (sources.prs.length === 0) lines.push("No PRs found in the range.");
+  for (const pr of sources.prs) {
+    const used = sources.runs.filter((r) => r.pr === pr).map((r) => r.name);
+    const named = pr.title === pr.branch ? pr.branch : `${pr.title} (${pr.branch})`;
+    const head = pr.number !== undefined ? `PR #${pr.number}: ${named}` : pr.branch;
+    lines.push(`  ${head}: ${used.length ? `saved runs ${used.join(", ")}` : "no saved runs"}`);
+  }
+  const carried = start.checks.filter((c) => c.carried).length;
+  lines.push(`Carried ${carried} of ${start.checks.length} checks; ${start.checks.length - carried} to run again.`);
+  if (sources.unmatched.length === 0) lines.push("Commits not matched to a PR: none.");
+  else lines.push(`Commits not matched to a PR (${sources.unmatched.length}):`, ...sources.unmatched.map((u) => `  ${u}`));
+  console.error(lines.join("\n"));
+  if (g.dirty) console.error("Note: the tree has uncommitted changes; the report will say so.");
+  return 0;
+}
+
 // ---------- validate ----------
 
 export function cmdValidate(args: Args): number {
   const dir = runDir(args.positional[0] ?? ".");
-  const problems = validateRun(readRaw(dir), { dir });
+  const raw = readRaw(dir);
+  const problems = validateRun(raw, { dir });
+  if (!problems.length) problems.push(...carriedProblems(dir, raw));
   if (!problems.length) {
     console.log(`${join(dir, "run.json")}: valid`);
     return 0;
@@ -380,10 +507,61 @@ function writeReport(dir: string, run: Run, state: PageState): string {
   return md;
 }
 
+/**
+ * Copies a run into the history store, after checking it again: run.json may
+ * have changed since it was loaded. Returns the warning text on failure, else null.
+ */
+export function saveToHistory(dir: string): string | null {
+  try {
+    loadRunChecked(dir);
+    const { root } = gitStateOrNone(dir);
+    if (!root) return "not inside a git repo";
+    storeFor(root).save(dir);
+    return null;
+  } catch (e) {
+    return (e as Error).message;
+  }
+}
+
+function saveOrWarn(dir: string): void {
+  const warning = saveToHistory(dir);
+  if (warning) console.error(`Note: run not saved to history: ${warning}`);
+}
+
+export function cmdHistory(args: Args): number {
+  const [sub, target] = args.positional;
+  if (sub === "save" && target) {
+    const dir = runDir(target);
+    loadRunChecked(dir);
+    const warning = saveToHistory(dir);
+    if (warning) {
+      console.error(`Run not saved to history: ${warning}`);
+      return 1;
+    }
+    console.log(`Saved ${basename(dir)} to history.`);
+    return 0;
+  }
+  if (sub === "list") {
+    const { root } = gitStateOrNone(process.cwd());
+    const runs = root ? storeFor(root).list() : [];
+    if (!runs.length) {
+      console.log("No saved runs for this repo.");
+      return 0;
+    }
+    for (const r of runs) {
+      console.log(`${r.name}  ${r.branch}  ${r.commit.slice(0, 7)}  ${r.title}${r.release ? " (release)" : ""}`);
+    }
+    return 0;
+  }
+  console.error("Usage: history save <run> | history list");
+  return 2;
+}
+
 export function cmdReport(args: Args): number {
   const dir = runDir(args.positional[0] ?? ".");
-  const run = loadRun(dir);
+  const run = loadRunChecked(dir);
   const md = writeReport(dir, run, readState(dir));
+  saveOrWarn(dir);
   process.stdout.write(md);
   console.error(`\nWrote ${join(dir, "report.md")}`);
   return 0;
@@ -396,7 +574,7 @@ export function isRunPath(path: string): boolean {
 
 export async function cmdServeRun(args: Args, agent: string): Promise<number> {
   const dir = runDir(args.positional[0]);
-  const run = loadRun(dir);
+  const run = loadRunChecked(dir);
   const g = gitStateOrNone(dir);
   const list = runToChecklist(run, dir, g.commit);
   const { how } = await servePage({
@@ -411,6 +589,7 @@ export async function cmdServeRun(args: Args, agent: string): Promise<number> {
       writeFileSync(join(dir, "page-state.json"), JSON.stringify({ ...state }, null, 2));
       if (finished) writeFileSync(join(dir, "finished"), new Date().toISOString() + "\n");
       writeReport(dir, run, state);
+      if (finished) saveOrWarn(dir);
     },
   });
   const c = buildReport(run, readState(dir), g.commit, g.dirty).counts;
@@ -422,7 +601,7 @@ export async function cmdServeRun(args: Args, agent: string): Promise<number> {
 
 export function cmdRenderRun(args: Args, agent: string): number {
   const dir = runDir(args.positional[0]);
-  const run = loadRun(dir);
+  const run = loadRunChecked(dir);
   const g = gitStateOrNone(dir);
   const output = resolve(str(args, "output") ?? join(dir, "page.html"));
   writeFileSync(output, renderHtml(runToChecklist(run, dir, g.commit), { agent }));

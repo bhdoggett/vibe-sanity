@@ -45,6 +45,10 @@ export interface AgentResult {
   evidence?: string;
   gif?: string;
   video?: string;
+  /** Badge text for a check carried over from an earlier run. */
+  carried?: string;
+  /** Starts ticked: a carried pass or a person's carried tick. */
+  startDone?: boolean;
 }
 
 export interface Item {
@@ -76,6 +80,8 @@ export interface Checklist {
    * Undefined for a plain markdown checklist, which has no such list.
    */
   notCovered?: string[];
+  /** Checks from the earlier run that no longer apply, shown collapsed like Not covered. */
+  retired?: { text: string; reason: string }[];
 }
 
 const BULLET = /^(\s*)[-*]\s+(?:\[[ xX]\]\s+)?(.*)$/;
@@ -380,7 +386,10 @@ function renderAgent(result: AgentResult, ctx: RenderContext): string {
     : result.status === "needs_human"
     ? "Needs a person"
     : `${escapeHtml(ctx.agent)}: ${result.status}`;
-  return `<div class="agent agent-${result.status}"><span class="badge">${badge}</span> ${
+  const carried = result.carried
+    ? ` <span class="badge badge-carried">${escapeHtml(result.carried)}</span>`
+    : "";
+  return `<div class="agent agent-${result.status}"><span class="badge">${badge}</span>${carried} ${
     escapeHtml(result.note)
   }${evidence}${recording}</div>`;
 }
@@ -398,6 +407,7 @@ function renderItems(items: Item[], prefix: string, ctx: RenderContext): string 
       `data-id="${id}"`,
       `data-text="${escapeHtml(item.text)}"`,
       a ? `data-agent="${a.status}" data-agent-note="${escapeHtml(a.note)}"` : "",
+      a?.startDone ? `data-start-done="1"` : "",
       a?.gif ? `data-agent-gif="${escapeHtml(a.gif)}"` : "",
       a?.video ? `data-agent-video="${escapeHtml(a.video)}"` : "",
     ].filter(Boolean).join(" ");
@@ -438,6 +448,14 @@ function renderNotCovered(items: string[]): string {
 </details>`;
 }
 
+/** The "Retired" list: checks from the earlier run that were dropped, collapsed. */
+function renderRetired(items: { text: string; reason: string }[]): string {
+  return `<details class="retired">
+<summary>Retired checks <span class="count">${items.length}</span></summary>
+<ul>${items.map((x) => `<li>${inline(x.text)}: ${inline(x.reason)}</li>`).join("\n")}</ul>
+</details>`;
+}
+
 /**
  * The page. `served` is for `serve`: the page then loads and saves its state
  * through the local server, and offers "Done — send to <agent>".
@@ -455,6 +473,7 @@ export function renderHtml(
   const intro = [
     ...list.intro.map((p) => `<p>${inline(p)}</p>`),
     ...(list.notCovered ? [renderNotCovered(list.notCovered)] : []),
+    ...(list.retired?.length ? [renderRetired(list.retired)] : []),
   ].join("\n");
   const sections = list.sections.map((s, i) =>
     `<section data-heading="${escapeHtml(s.heading)}" data-index="${i}">
@@ -682,6 +701,7 @@ ${sections}
     // "seeded" marks a state the page filled in, not the person: the report
     // credits only what the person set themselves.
     if (!state[id] && li.dataset.agent === 'pass') state[id] = { done: true, seeded: true };
+    if (!state[id] && li.dataset.startDone) state[id] = { done: true, seeded: true };
     if (!state[id] && li.dataset.agent === 'skip') state[id] = { skipped: true, seeded: true };
     // The agent's fail starts as a problem, for the person to confirm or clear.
     if (!state[id] && li.dataset.agent === 'fail') state[id] = { problem: true, seeded: true };
