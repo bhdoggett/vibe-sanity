@@ -271,7 +271,7 @@ textarea.note {
   resize: vertical;
 }
 
-/* What the agent did: a badge, its note, and evidence that folds open. */
+/* What the agent did: a badge and its note, then evidence and the recording, each on its own row and folding open. */
 .agent { margin: -2px 0 8px 56px; font-size: 13px; color: var(--muted); }
 .agent .badge {
   display: inline-block;
@@ -289,8 +289,9 @@ textarea.note {
 .agent-covered { --tone: var(--covered); }
 .agent-needs_human { --tone: var(--covered); }
 .agent-blocked { --tone: var(--skipped); }
-.agent details { display: inline-block; margin: 0 0 0 8px; vertical-align: top; }
-.agent details[open] { display: block; margin: 6px 0 0; }
+/* Evidence and the recording each get a row of their own under the note. */
+.agent details { display: block; margin: 4px 0 0; }
+.agent details[open] { margin: 6px 0 0; }
 .agent summary { cursor: pointer; color: var(--covered); font-size: 12px; list-style: none; }
 .agent summary::-webkit-details-marker { display: none; }
 .agent summary::before { content: "\25B8 "; }
