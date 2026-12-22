@@ -195,8 +195,18 @@ ul { list-style: none; margin: 0; padding: 0; }
 ul ul { margin-left: 30px; }
 .section-body > ul > li { border-bottom: 1px solid var(--hair); }
 li { position: relative; border-radius: var(--radius); }
-li.current { background: var(--surface); box-shadow: inset 0 0 0 1px var(--ring); }
-li.current > ul { background: var(--paper); border-radius: 0 0 var(--radius) var(--radius); }
+li.current { background: var(--surface); box-shadow: inset 0 0 0 1.5px var(--covered); }
+li.current::before {
+  content: "";
+  position: absolute;
+  left: -12px;
+  top: 10px;
+  bottom: 10px;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--covered);
+}
+li.current > ul { padding-bottom: 6px; }
 li.folded > ul { display: none; }
 
 .row { display: flex; align-items: flex-start; gap: 6px; padding: 10px 10px 10px 4px; }
@@ -262,9 +272,9 @@ li.current > .row .actions button[data-key]::after {
   padding: 0 4px;
 }
 li.problem > .row .problem-toggle { color: var(--on-accent); background: var(--problem); }
-li.problem > .row .problem-toggle::after { color: var(--on-accent) !important; border-color: transparent !important; }
-li.skipped > .row .skip-toggle { color: var(--ink); background: var(--soft); }
-.note-toggle.has-note { color: var(--ink); background: var(--soft); }
+li.skipped > .row .skip-toggle { color: var(--on-accent); background: var(--skipped); }
+li.problem > .row .problem-toggle::after, li.skipped > .row .skip-toggle::after { color: var(--on-accent) !important; border-color: transparent !important; }
+.note-toggle.has-note { color: var(--covered); box-shadow: inset 0 0 0 1px var(--covered); }
 li.problem > .row .actions, li.skipped > .row .actions, li .actions:has(.has-note) { opacity: 1; }
 
 /* An empty note stays shut until asked for; display:block would override hidden. */
@@ -301,11 +311,10 @@ textarea.note {
 .agent-blocked { --tone: var(--skipped); }
 .agent-after_release { --tone: var(--muted); }
 .agent details { display: block; margin: 4px 0 0; }
-.agent details[open] { margin: 6px 0 0; }
 .agent summary { cursor: pointer; color: var(--covered); font-size: 12px; list-style: none; width: fit-content; }
 .agent summary::-webkit-details-marker { display: none; }
-.agent summary::before { content: "\25B8 "; }
-.agent details[open] > summary::before { content: "\25BE "; }
+.agent summary::before { content: "\25B8"; display: inline-block; width: 1em; margin-right: 2px; line-height: 1; vertical-align: 0; }
+.agent details[open] > summary::before { content: "\25BE"; }
 .agent pre {
   background: var(--paper);
   border: 1px solid var(--line);

@@ -905,9 +905,32 @@ ${sections}
   };
   // Tests on screen: not hidden by a filter and not inside a folded section or test.
   const visible = () => items.filter((li) => li.offsetParent !== null);
+  // On screen: below the sticky header and above the dock.
+  const headerEl = document.querySelector('header');
+  const dockEl = document.querySelector('.dock');
+  const onScreen = (li) => {
+    if (li.offsetParent === null) return false;
+    const r = li.querySelector(':scope > .row').getBoundingClientRect();
+    const top = getComputedStyle(headerEl).position === 'sticky' ? headerEl.getBoundingClientRect().bottom : 0;
+    const bottom = dockEl ? dockEl.getBoundingClientRect().top : innerHeight;
+    return r.top >= top - 1 && r.bottom <= bottom + 1;
+  };
+  // Scrolling to a test keeps it clear of the sticky header and the dock, whatever their height.
+  const fitScrollPadding = () => {
+    const sticky = getComputedStyle(headerEl).position === 'sticky';
+    document.documentElement.style.scrollPaddingTop = (sticky ? headerEl.offsetHeight + 12 : 0) + 'px';
+    document.documentElement.style.scrollPaddingBottom = (dockEl ? innerHeight - dockEl.getBoundingClientRect().top + 12 : 0) + 'px';
+  };
+  fitScrollPadding();
+  addEventListener('resize', fitScrollPadding);
   const step = (dir) => {
     const vis = visible();
     if (!vis.length) return;
+    // Scrolled away from the current test: start from what is on screen.
+    if (!current || !onScreen(current)) {
+      const seen = vis.filter(onScreen);
+      if (seen.length) { setCurrent(dir > 0 ? seen[0] : seen[seen.length - 1], true); return; }
+    }
     const at = current ? items.indexOf(current) : (dir > 0 ? -1 : items.length);
     const next = dir > 0
       ? vis.find((li) => items.indexOf(li) > at) || vis[vis.length - 1]
@@ -916,8 +939,11 @@ ${sections}
   };
   for (const kind of ['pointerdown', 'focusin']) {
     document.addEventListener(kind, (e) => {
-      const li = e.target.closest && e.target.closest('li[data-id]');
+      const t = e.target.closest ? e.target : e.target.parentElement;
+      const li = t && t.closest('li[data-id]');
       if (li) setCurrent(li);
+      // A click beside the tests lets go of the current one; the header and the dock keep it.
+      else if (kind === 'pointerdown' && t && !t.closest('header, .dock')) setCurrent(null);
     });
   }
   document.addEventListener('keydown', (e) => {
@@ -933,7 +959,21 @@ ${sections}
       return;
     }
     if (e.metaKey || e.ctrlKey || e.altKey) return;
-    const act = (sel) => { const b = current && current.querySelector(':scope > .row ' + sel); if (b) b.click(); };
+    // A key acts only on a test in view. Otherwise it first takes the test on screen, and does nothing else.
+    const ready = () => {
+      if (current && onScreen(current)) return true;
+      const seen = visible().filter(onScreen);
+      if (seen.length) setCurrent(seen[0], true);
+      return false;
+    };
+    const act = (sel) => {
+      if (!ready()) return;
+      const li = current;
+      const b = li.querySelector(':scope > .row ' + sel);
+      if (b) b.click();
+      // A filter hid it: the next test on screen takes over.
+      if (li.offsetParent === null) step(1);
+    };
     const keys = {
       j: () => step(1),
       k: () => step(-1),
@@ -941,8 +981,8 @@ ${sections}
       '!': () => act('.problem-toggle'),
       s: () => act('.skip-toggle'),
       n: () => act('.note-toggle'),
-      e: () => { const d = current && current.querySelector(':scope > .agent details'); if (d) d.open = !d.open; },
-      f: () => { const s = current && current.closest('section'); if (s) s.querySelector(':scope > .section-head').click(); },
+      e: () => { if (!ready()) return; const d = current.querySelector(':scope > .agent details'); if (d) d.open = !d.open; },
+      f: () => { if (!ready()) return; current.closest('section').querySelector(':scope > .section-head').click(); },
       h: () => hideButtons.done.click(),
       c: () => document.getElementById('copy').click(),
       Escape: () => setCurrent(null),
