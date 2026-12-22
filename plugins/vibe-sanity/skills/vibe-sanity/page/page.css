@@ -121,13 +121,15 @@ h1 {
   text-overflow: ellipsis;
 }
 
-.tools { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 4px; }
+.tools { display: flex; gap: 8px; align-items: center; flex-wrap: nowrap; margin-top: 4px; }
+.tools > button { flex-shrink: 0; }
 .tools .spacer { flex: 1; }
 .toggle[aria-pressed=true] { color: var(--ink); background: var(--soft); border-color: var(--muted); }
 /* Truncated, so a long message never pushes Done onto a row of its own. */
 #saved {
   font-size: 12px;
   color: var(--muted);
+  flex: 0 1 auto;
   min-width: 0;
   max-width: 24ch;
   white-space: nowrap;
@@ -348,6 +350,7 @@ li.flash > .row { animation: flash 1.6s ease-out; border-radius: 8px; }
   header { position: static; }
   html { scroll-padding-top: 0; }
   .head, main { padding-left: 14px; padding-right: 14px; }
+  .tools { flex-wrap: wrap; }
   h1 { font-size: 20px; }
   /* No room beside the test: its actions open below it once it is tapped. */
   .row { flex-wrap: wrap; }
