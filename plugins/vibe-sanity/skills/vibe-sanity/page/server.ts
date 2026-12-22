@@ -70,6 +70,8 @@ async function readBody(req: IncomingMessage): Promise<unknown> {
 
 export interface ServeOptions {
   list: Checklist;
+  /** Reads the checklist again for each page load; null keeps the one it has. */
+  reload?: () => Checklist | null;
   agent: string;
   /** The person's earlier state, so a restart keeps their work. */
   initial: PageState;
@@ -86,8 +88,13 @@ export interface ServeOptions {
 export async function servePage(opts: ServeOptions): Promise<{ how: "done" | "timeout"; state: PageState }> {
   // A page from http:// may not load file:// images, so the server hands out
   // the recordings itself, and only the ones the checklist names.
-  const recordings = mediaPaths(opts.list);
-  const html = renderHtml(opts.list, { served: true, agent: opts.agent, media: (p) => mediaRoute(recordings, p) });
+  let recordings: string[] = [];
+  let html = "";
+  const build = (list: Checklist) => {
+    recordings = mediaPaths(list);
+    html = renderHtml(list, { served: true, agent: opts.agent, media: (p) => mediaRoute(recordings, p) });
+  };
+  build(opts.list);
   let state = opts.initial;
 
   let finish!: (how: "done" | "timeout") => void;
@@ -102,6 +109,8 @@ export async function servePage(opts: ServeOptions): Promise<{ how: "done" | "ti
     }
     const path = new URL(req.url ?? "/", "http://localhost").pathname;
     if (req.method === "GET" && path === "/") {
+      const fresh = opts.reload?.();
+      if (fresh) build(fresh);
       return void res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(html);
     }
     if (path === "/state" && req.method === "GET") {

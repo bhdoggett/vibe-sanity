@@ -341,3 +341,98 @@ test("serve's Done does not save a run edited invalid after it was loaded, and s
   assert.match(err, /Note: run not saved to history: .*run\.json is not valid \(1 problem\):\n\s+- item lock-route: pass needs evidence/);
   assert.ok(!existsSync(join(data, "repos")) || readdirSync(join(data, "repos")).every((id) => !existsSync(join(data, "repos", id, "runs"))));
 });
+
+// ---- serve reads the current run.json ----
+
+/** Starts `serve` on a run in a child process; resolves once it prints its URL. */
+async function startServe(repo: string, dir: string, ...extra: string[]) {
+  const data = mkdtempSync(join(tmpdir(), "vs-data-"));
+  const child = spawn(process.execPath, [CLI, "serve", dir, "--no-open", ...extra], {
+    cwd: repo,
+    env: { ...process.env, VIBE_SANITY_DATA: data },
+  });
+  const io = { out: "", err: "" };
+  child.stdout.on("data", (d) => (io.out += d));
+  child.stderr.on("data", (d) => (io.err += d));
+  const exited = new Promise<number | null>((r) => child.on("exit", (code) => r(code)));
+  const url = await new Promise<string>((resolve, reject) => {
+    const t = setInterval(() => {
+      const m = io.out.match(/at (http:\/\/127\.0\.0\.1:\d+\/)/);
+      if (m) {
+        clearInterval(t);
+        resolve(m[1]);
+      }
+    }, 20);
+    child.on("exit", () => {
+      clearInterval(t);
+      reject(new Error(`serve exited: ${io.err}`));
+    });
+  });
+  const origin = url.replace(/\/$/, "");
+  const put = (state: unknown) =>
+    fetch(new URL("state", url), { method: "PUT", headers: { origin, "content-type": "application/json" }, body: JSON.stringify(state) });
+  const finish = () => fetch(new URL("finish", url), { method: "POST", headers: { origin } });
+  const stop = () => {
+    if (child.exitCode === null) child.kill();
+  };
+  return { child, io, url, exited, put, finish, stop };
+}
+
+test("serve writes each report from the current run.json, and the page shows items added while serving", async () => {
+  const { repo, dir } = setup();
+  const s = await startServe(repo, dir, "--port", "0");
+  try {
+    // Verify round 2, while the page is open: an item added, a status set.
+    const run = readRun(dir);
+    run.sections[0].items[2].status = "skip";
+    run.sections[0].items[2].note = "not this round";
+    run.sections[0].items.push({ id: "late", text: "Late item added in round 2", origin: "found-while-verifying", status: "needs_human", note: "needs eyes", evidence: [] });
+    writeFileSync(join(dir, "run.json"), JSON.stringify(run, null, 2));
+
+    assert.equal((await s.put({})).status, 204);
+    const report = readFileSync(join(dir, "report.md"), "utf8");
+    assert.match(report, /Late item added in round 2/);
+    assert.match(report, /\*\*0 failed · 3 need a person · 0 passed · 1 skipped\*\*/);
+
+    const page = await (await fetch(s.url)).text();
+    assert.match(page, /Late item added in round 2/);
+
+    assert.equal((await s.finish()).status, 204);
+    assert.equal(await s.exited, 0, s.io.err);
+  } finally {
+    s.stop();
+  }
+  assert.match(s.io.out, /Done: 0 failed, 3 need a person, 0 passed, 1 skipped\. Report:/);
+  assert.match(readFileSync(join(dir, "report.md"), "utf8"), /Late item added in round 2/);
+});
+
+test("serve keeps the last valid run while run.json is mid-edit, and says so once", async () => {
+  const { repo, dir } = setup();
+  const s = await startServe(repo, dir, "--port", "0");
+  try {
+    writeFileSync(join(dir, "run.json"), "{ half written");
+    assert.equal((await s.put({ "0.0": { done: true } })).status, 204);
+    assert.equal((await s.put({ "0.0": { done: true, note: "ok" } })).status, 204);
+    const report = readFileSync(join(dir, "report.md"), "utf8");
+    assert.match(report, /\*\*0 failed · 2 need a person · 1 passed · 0 skipped\*\*/);
+    assert.match(report, /Lock route returns 200/);
+    // The page still loads, from the last valid run.
+    assert.match(await (await fetch(s.url)).text(), /Lock route returns 200/);
+    assert.equal((await s.finish()).status, 204);
+    assert.equal(await s.exited, 0, s.io.err);
+  } finally {
+    s.stop();
+  }
+  const notes = s.io.err.match(/Note: run\.json is not valid right now; the report uses the last valid version: [^\n]+/g) ?? [];
+  assert.equal(notes.length, 1, s.io.err);
+  assert.match(notes[0], /is not valid JSON/);
+  assert.match(s.io.out, /Done: 0 failed, 2 need a person, 1 passed, 0 skipped\./);
+});
+
+test("serveSummary counts carried checks as passed and names them", async () => {
+  const { serveSummary } = await import("./commands.ts");
+  const counts = { failed: 1, needs_person: 2, passed: 3, skipped: 0, carried: 4, not_covered: 0, total: 10, person_checked: 0 };
+  assert.equal(serveSummary("done", counts, "/r/report.md"), "Done: 1 failed, 2 need a person, 7 passed (4 carried over), 0 skipped. Report: /r/report.md");
+  const { carried: _, ...plain } = counts;
+  assert.equal(serveSummary("timeout", plain, "/r/report.md"), "Timed out: 1 failed, 2 need a person, 3 passed, 0 skipped. Report: /r/report.md");
+});

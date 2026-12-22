@@ -23,6 +23,7 @@ import {
   type EvidenceOrigin,
   loadRun,
   newRun,
+  type Report,
   reportMarkdown,
   type Run,
   runFolderName,
@@ -572,13 +573,40 @@ export function isRunPath(path: string): boolean {
   return basename(full) === "run.json" || (existsSync(full) && statSync(full).isDirectory());
 }
 
+/** The line serve prints when it ends. Carried checks count as passed. */
+export function serveSummary(how: "done" | "timeout", c: Report["counts"], reportPath: string): string {
+  const passed = c.carried ? `${c.passed + c.carried} passed (${c.carried} carried over)` : `${c.passed} passed`;
+  return `${how === "done" ? "Done" : "Timed out"}: ${c.failed} failed, ${c.needs_person} need a person, ${passed}, ${c.skipped} skipped. Report: ${reportPath}`;
+}
+
 export async function cmdServeRun(args: Args, agent: string): Promise<number> {
   const dir = runDir(args.positional[0]);
-  const run = loadRunChecked(dir);
+  let run = loadRunChecked(dir);
   const g = gitStateOrNone(dir);
-  const list = runToChecklist(run, dir, g.commit);
+  // run.json can change while the page is open (a verify round adds items and
+  // sets statuses), so every report and page load reads it again. While it is
+  // mid-edit or invalid, the last valid version stands.
+  const noted = new Set<string>();
+  const reread = (): Run | null => {
+    try {
+      run = loadRunChecked(dir);
+      return run;
+    } catch (e) {
+      const first = (e as Error).message.split("\n")[0];
+      if (!noted.has(first)) {
+        noted.add(first);
+        console.error(`Note: run.json is not valid right now; the report uses the last valid version: ${first}`);
+      }
+      return null;
+    }
+  };
+  const current = () => reread() ?? run;
   const { how } = await servePage({
-    list,
+    list: runToChecklist(run, dir, g.commit),
+    reload: () => {
+      const fresh = reread();
+      return fresh ? runToChecklist(fresh, dir, g.commit) : null;
+    },
     agent,
     initial: readState(dir),
     port: Number(str(args, "port") ?? 0),
@@ -588,14 +616,11 @@ export async function cmdServeRun(args: Args, agent: string): Promise<number> {
     save: async (state, finished) => {
       writeFileSync(join(dir, "page-state.json"), JSON.stringify({ ...state }, null, 2));
       if (finished) writeFileSync(join(dir, "finished"), new Date().toISOString() + "\n");
-      writeReport(dir, run, state);
+      writeReport(dir, current(), state);
       if (finished) saveOrWarn(dir);
     },
   });
-  const c = buildReport(run, readState(dir), g.commit, g.dirty).counts;
-  console.log(
-    `${how === "done" ? "Done" : "Timed out"}: ${c.failed} failed, ${c.needs_person} need a person, ${c.passed} passed, ${c.skipped} skipped. Report: ${join(dir, "report.md")}`,
-  );
+  console.log(serveSummary(how, buildReport(current(), readState(dir), g.commit, g.dirty).counts, join(dir, "report.md")));
   return 0;
 }
 
