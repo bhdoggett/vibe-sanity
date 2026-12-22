@@ -369,6 +369,8 @@ li.flash > .row { animation: flash 1.6s ease-out; border-radius: 8px; }
 }
 .banner[hidden] { display: none; }
 .banner code { background: color-mix(in srgb, var(--surface) 25%, transparent); color: inherit; }
+.banner button { color: inherit; border-color: currentColor; background: color-mix(in srgb, var(--surface) 25%, transparent); font-size: 13px; padding: 1px 8px; }
+.banner button:hover { color: inherit; background: color-mix(in srgb, var(--surface) 45%, transparent); }
 .banner-stopped { background: var(--problem); font-size: 16px; padding: 16px 24px; }
 /* Softer: the server is still there, and any change on the page keeps it running. */
 .banner-expiring {
