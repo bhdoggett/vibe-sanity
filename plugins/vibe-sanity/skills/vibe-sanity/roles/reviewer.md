@@ -79,7 +79,15 @@ Edit `sections` in `<run>/run.json`. Each section is
   carries over to a release run, so it always runs again.
 - Sections group items; put general setup in the first section's `note`.
   Order sections and items most important first: people stop partway.
-- Leave `status` unset (the verifier sets it), except for the bugs in step 4.
+- Leave `status` unset (the verifier sets it), except for the bugs in step 4
+  and after-release checks.
+- **After release:** when a check can only run once the release is public
+  (auto-update from the previous version, the public download page and its
+  links, store listings, anything reading a production endpoint that only
+  publishing changes), give it `"status": "after_release"` and a `note`
+  saying why it can't run earlier. Don't use it for checks that are merely
+  slow or awkward. These stay on the page and in the report, outside the
+  go/no-go.
 
 ## 4. Bugs you can see by reading
 

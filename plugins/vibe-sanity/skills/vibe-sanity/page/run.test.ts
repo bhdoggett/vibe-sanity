@@ -394,3 +394,51 @@ test("the page's storage key is the run folder's absolute path", () => {
   const html = renderHtml(runToChecklist(run, "/work/x/run", C1), { served: true });
   assert.ok(html.includes(`const KEY = 'vibe-sanity:' + "/work/x/run";`));
 });
+
+// ---- after release ----
+
+test("after_release needs a note saying why, and no evidence", () => {
+  assert.deepEqual(problems(makeRun([item("u", { status: "after_release" })])), ["item u: after_release needs a note saying why"]);
+  assert.deepEqual(problems(makeRun([item("u", { status: "after_release", note: "reads the live latest.json" })])), []);
+});
+
+test("report: after-release checks get their own bucket, section and summary; a person's mark still wins", () => {
+  const run = makeRun([
+    item("p", { status: "pass", evidence: [ev("http")] }),
+    item("u1", { status: "after_release", note: "updater reads the live latest.json" }),
+    item("u2", { status: "after_release", note: "public download links" }),
+    item("u3", { status: "after_release", note: "store listing" }),
+    item("u4", { status: "after_release", note: "release notes page" }),
+    item("u5", { status: "after_release", note: "homebrew cask" }),
+  ]);
+  const state = { "0.2": { done: true }, "0.3": { problem: true }, "0.4": { skipped: true } };
+  const rep = buildReport(run, state, C1, false);
+  assert.deepEqual(
+    { ...rep.counts },
+    { failed: 1, needs_person: 0, passed: 2, skipped: 1, after_release: 2, not_covered: 1, total: 6, person_checked: 3 },
+  );
+  assert.equal(rep.items[1].decidedBy, "verifier: after_release");
+  const md = reportMarkdown(rep);
+  assert.match(md, /\*\*1 failed · 0 need a person · 2 passed · 1 skipped · 2 after release\*\* · 1 not covered/);
+  const at = md.indexOf("### After release (2)");
+  assert.ok(at > md.indexOf("### Passed") && at < md.indexOf("### Not covered"), md);
+  assert.ok(md.includes("### After release (2)\n\n_Can only be checked once the release is public. Tick them on the page after publishing (serve this run again), then run report._\n\n- Check u1"), md);
+  assert.match(md, /- Check u1\n  _after release_\n  updater reads the live latest.json/);
+});
+
+test("report: no after-release count or section when there are none", () => {
+  const rep = buildReport(makeRun([item("p", { status: "pass", evidence: [ev("http")] })]), {}, C1, false);
+  assert.equal("after_release" in rep.counts, false);
+  assert.doesNotMatch(reportMarkdown(rep), /after release|After release/);
+});
+
+test("page: an after-release check has its own badge, strip segment and tally entry", () => {
+  const list = runToChecklist(makeRun([item("u", { status: "after_release", note: "live latest.json" })]), "/run", C1);
+  assert.equal(list.sections[0].items[0].agent?.status, "after_release");
+  const html = renderHtml(list, { served: true });
+  assert.match(html, /<div class="agent agent-after_release"><span class="badge">After release<\/span>/);
+  assert.ok(html.includes(".agent-after_release {"));
+  assert.ok(html.includes(".strip button.after-release {"));
+  assert.ok(html.includes("'after release'"));
+  assert.ok(html.includes("li.dataset.agent === 'after_release'"));
+});

@@ -435,6 +435,20 @@ test("serveSummary counts carried checks as passed and names them", async () => 
   assert.equal(serveSummary("done", counts, "/r/report.md"), "Done: 1 failed, 2 need a person, 7 passed (4 carried over), 0 skipped. Report: /r/report.md");
   const { carried: _, ...plain } = counts;
   assert.equal(serveSummary("timeout", plain, "/r/report.md"), "Timed out: 1 failed, 2 need a person, 3 passed, 0 skipped. Report: /r/report.md");
+  assert.equal(
+    serveSummary("done", { ...plain, after_release: 2 }, "/r/report.md"),
+    "Done: 1 failed, 2 need a person, 3 passed, 0 skipped · 2 after release. Report: /r/report.md",
+  );
+});
+
+test("set takes after_release with a note, and refuses it without one", () => {
+  const { repo, dir } = setup();
+  const bare = cli(repo, {}, "set", dir, "unit-tests", "after_release");
+  assert.equal(bare.code, 1);
+  assert.match(bare.err, /after_release needs a note saying why/);
+  const r = cli(repo, {}, "set", dir, "unit-tests", "after_release", "--note", "reads the live latest.json");
+  assert.equal(r.code, 0, r.err);
+  assert.equal(readRun(dir).sections[0].items[2].status, "after_release");
 });
 
 // ---- one server per run ----

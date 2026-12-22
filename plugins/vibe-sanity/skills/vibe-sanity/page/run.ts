@@ -21,7 +21,8 @@ import { redact } from "./redact.ts";
 
 export const SCHEMA_VERSION = 1;
 
-export const STATUSES = ["pass", "fail", "covered", "blocked", "needs_human", "skip"] as const;
+/** after_release: can only be checked once the release is public; outside the go/no-go. */
+export const STATUSES = ["pass", "fail", "covered", "blocked", "needs_human", "skip", "after_release"] as const;
 export type Status = (typeof STATUSES)[number];
 
 /** Where an item came from. */
@@ -286,6 +287,7 @@ export function validateRun(raw: unknown, opts: ValidateOptions): string[] {
         case "blocked":
         case "needs_human":
         case "skip":
+        case "after_release":
           if (!isText(it.note)) p(at, `${it.status} needs a note saying why`);
           break;
       }
@@ -407,7 +409,7 @@ function evidenceText(it: RunItem): string {
 
 // ---------- the report ----------
 
-export type Bucket = "failed" | "needs_person" | "passed" | "carried" | "skipped";
+export type Bucket = "failed" | "needs_person" | "passed" | "carried" | "skipped" | "after_release";
 
 export interface ReportItem {
   item: RunItem;
@@ -424,15 +426,22 @@ export interface Report {
   head: string;
   headDirty: boolean;
   items: ReportItem[];
-  /** `carried` is only present when some check was carried over, so other reports are unchanged. */
-  counts: Record<Exclude<Bucket, "carried">, number> & { carried?: number; not_covered: number; total: number; person_checked: number };
+  /** `carried` and `after_release` are only present when there are some, so other reports are unchanged. */
+  counts: Record<Exclude<Bucket, "carried" | "after_release">, number> & {
+    carried?: number;
+    after_release?: number;
+    not_covered: number;
+    total: number;
+    person_checked: number;
+  };
 }
 
 /**
  * Where each item lands. A person's mark on the page wins: their tick is
  * evidence that it works, their problem that it doesn't. Otherwise the
  * verifier's status decides, and anything not proven by running it
- * (covered, blocked, needs_human, never run) needs a person.
+ * (covered, blocked, needs_human, never run) needs a person. An after-release
+ * check waits in its own bucket, outside the go/no-go.
  */
 export function buildReport(run: Run, state: PageState, head: string, headDirty: boolean): Report {
   const items: ReportItem[] = [];
@@ -454,7 +463,7 @@ export function buildReport(run: Run, state: PageState, head: string, headDirty:
       } else {
         const st = item.status;
         bucket = st === "pass" ? (item.carried ? "carried" : "passed")
-          : st === "fail" ? "failed" : st === "skip" ? "skipped" : "needs_person";
+          : st === "fail" ? "failed" : st === "skip" ? "skipped" : st === "after_release" ? "after_release" : "needs_person";
         decidedBy = st ? `verifier: ${st}` : "not run";
       }
       items.push({
@@ -479,6 +488,7 @@ export function buildReport(run: Run, state: PageState, head: string, headDirty:
       passed: count("passed"),
       skipped: count("skipped"),
       ...(count("carried") ? { carried: count("carried") } : {}),
+      ...(count("after_release") ? { after_release: count("after_release") } : {}),
       not_covered: run.not_covered.length,
       total: items.length,
       person_checked: items.filter((i) => i.decidedBy.startsWith("person")).length,
@@ -493,6 +503,7 @@ const STATUS_LABEL: Record<Status, string> = {
   blocked: "blocked",
   needs_human: "needs a person",
   skip: "skipped",
+  after_release: "after release",
 };
 
 /** Where a reader can open an evidence file, when it has been uploaded. */
@@ -544,7 +555,7 @@ export function reportMarkdown(rep: Report, link: EvidenceLink = () => undefined
     "",
     `**${c.failed} failed · ${c.needs_person} need a person · ${
       c.carried ? `${c.passed + c.carried} passed (${c.carried} carried over)` : `${c.passed} passed`
-    } · ${c.skipped} skipped** · ${c.not_covered} not covered${
+    } · ${c.skipped} skipped${c.after_release ? ` · ${c.after_release} after release` : ""}** · ${c.not_covered} not covered${
       c.person_checked ? ` · ${c.person_checked} decided by a person` : ""
     }`,
     "",
@@ -560,6 +571,11 @@ export function reportMarkdown(rep: Report, link: EvidenceLink = () => undefined
   section("Needs a person", "needs_person", "None.");
   section("Passed", "passed", "None.");
   if (run.since || c.carried) section("Carried over", "carried", "None.");
+  if (c.after_release) {
+    lines.push(`### After release (${c.after_release})`, "");
+    lines.push("_Can only be checked once the release is public. Tick them on the page after publishing (serve this run again), then run report._", "");
+    lines.push(rep.items.filter((i) => i.bucket === "after_release").map((r) => reportLine(r, link)).join("\n"), "");
+  }
   lines.push(`### Not covered (lower risk) (${run.not_covered.length})`, "");
   lines.push(
     run.not_covered.length

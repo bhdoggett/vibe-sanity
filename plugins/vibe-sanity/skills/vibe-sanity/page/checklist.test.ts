@@ -319,3 +319,7 @@ test("renderHtml served: a heartbeat, the stopped and stopping banners, and unsa
   assertStringIncludes(renderHtml(list), `const KEY = 'vibe-sanity:' + "T";`);
   assertStringIncludes(renderHtml({ ...list, key: "/a/run" }), `const KEY = 'vibe-sanity:' + "/a/run";`);
 });
+
+test("parseResults accepts after_release", () => {
+  assertEquals(parseResults([{ match: "a", status: "after_release", note: "live only" }])[0].status, "after_release");
+});

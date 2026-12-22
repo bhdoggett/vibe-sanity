@@ -84,6 +84,11 @@ test("carryDecision: covered with test evidence and person ticks carry", () => {
     { carry: true },
   );
   assert.deepEqual(carryDecision(item("a", { evidence: [person(A)], paths: ["src/a.ts"] }), root, head), { carry: true });
+  // A person's tick on an after-release check is a tick like any other.
+  assert.deepEqual(
+    carryDecision(item("a", { status: "after_release", note: "live only", evidence: [person(A)], paths: ["src/a.ts"] }), root, head),
+    { carry: true },
+  );
 });
 
 function refused(d: ReturnType<typeof carryDecision>, word: string) {
@@ -98,6 +103,7 @@ test("carryDecision: everything else is run again", () => {
   refused(carryDecision(item("a", { status: "needs_human", ...ok }), root, head), "not passed");
   refused(carryDecision(item("a", { status: "blocked", ...ok }), root, head), "not passed");
   refused(carryDecision(item("a", { status: "skip", ...ok }), root, head), "not passed");
+  refused(carryDecision(item("a", { status: "after_release", ...ok }), root, head), "not passed");
   refused(carryDecision(item("a", { ...ok }), root, head), "not passed");
   refused(carryDecision(item("a", { status: "fail", evidence: [ev(A), person(A)], paths: ["src/a.ts"] }), root, head), "fail");
   refused(carryDecision(item("a", { status: "pass", evidence: [ev(A)] }), root, head), "no paths");

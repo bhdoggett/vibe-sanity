@@ -127,6 +127,12 @@ section of `$SKILL/roles/reviewer.md`. The verifier runs every item without a
 status, as always. Commit before `validate`: a carried check with uncommitted
 changes under its paths is refused.
 
+Checks that can only run once the release is public (installed apps
+updating from the live feed, public download links, store listings) have the
+status `after_release`: they are listed apart and are not part of the
+go/no-go. After publishing, `serve` the same run again so the person can tick
+them, then `report`. A failure there points to a patch release.
+
 Runs are saved to a history outside the repo when the person presses Done and
 on `report`: `~/.local/share/vibe-sanity`, or `$VIBE_SANITY_DATA` or
 `$XDG_DATA_HOME/vibe-sanity`. Nothing is added to the repo or its
@@ -169,7 +175,8 @@ $CLI share    <run> [--dry-run] [--upload-evidence [--public]] [--pr <n>]
 Statuses: `pass` (seen working), `fail` (seen broken, or found broken in
 review), `covered` (automated tests only), `blocked` (couldn't run: say
 why), `needs_human` (only a person can judge: say why), `skip` (not run on
-purpose: say why). An item with no status was not run.
+purpose: say why), `after_release` (can only be checked once the release is
+public: say why). An item with no status was not run.
 
 A plain markdown checklist still works for a quick list without a run:
 `$CLI serve <checklist.md> [--results <json>]` (see `roles/reviewer.md` for

@@ -573,10 +573,11 @@ export function isRunPath(path: string): boolean {
   return basename(full) === "run.json" || (existsSync(full) && statSync(full).isDirectory());
 }
 
-/** The line serve prints when it ends. Carried checks count as passed. */
+/** The line serve prints when it ends. Carried checks count as passed; after-release checks are named apart. */
 export function serveSummary(how: "done" | "timeout", c: Report["counts"], reportPath: string): string {
   const passed = c.carried ? `${c.passed + c.carried} passed (${c.carried} carried over)` : `${c.passed} passed`;
-  return `${how === "done" ? "Done" : "Timed out"}: ${c.failed} failed, ${c.needs_person} need a person, ${passed}, ${c.skipped} skipped. Report: ${reportPath}`;
+  const later = c.after_release ? ` · ${c.after_release} after release` : "";
+  return `${how === "done" ? "Done" : "Timed out"}: ${c.failed} failed, ${c.needs_person} need a person, ${passed}, ${c.skipped} skipped${later}. Report: ${reportPath}`;
 }
 
 /** What serving.json holds while a run is served. */

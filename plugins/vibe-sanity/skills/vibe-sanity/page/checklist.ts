@@ -41,7 +41,7 @@
 import { readFileSync } from "node:fs";
 
 export interface AgentResult {
-  status: "pass" | "fail" | "skip" | "covered" | "blocked" | "needs_human";
+  status: "pass" | "fail" | "skip" | "covered" | "blocked" | "needs_human" | "after_release";
   note: string;
   evidence?: string;
   gif?: string;
@@ -285,7 +285,7 @@ export interface ResultEntry {
   video?: string;
 }
 
-const STATUSES = ["pass", "fail", "skip", "covered", "blocked", "needs_human"];
+const STATUSES = ["pass", "fail", "skip", "covered", "blocked", "needs_human", "after_release"];
 
 /** A results file's entries, checked; a bad entry throws with its position. */
 export function parseResults(raw: unknown): ResultEntry[] {
@@ -392,6 +392,8 @@ function renderAgent(result: AgentResult, ctx: RenderContext): string {
     ? "Covered by tests"
     : result.status === "needs_human"
     ? "Needs a person"
+    : result.status === "after_release"
+    ? "After release"
     : `${escapeHtml(ctx.agent)}: ${result.status}`;
   const carried = result.carried
     ? ` <span class="badge badge-carried">${escapeHtml(result.carried)}</span>`
@@ -728,10 +730,16 @@ ${sections}
       seg.className = li.classList.contains('problem') ? 'problem'
         : li.classList.contains('done') ? 'done'
         : li.classList.contains('skipped') ? 'skipped'
+        : li.dataset.agent === 'after_release' ? 'after-release'
         : ['covered', 'needs_human', 'blocked'].includes(li.dataset.agent) ? 'covered' : '';
     }
-    const open = items.length - done - problems - skipped;
-    document.getElementById('summary').innerHTML = [[done, 'done'], [problems, 'problems'], [skipped, 'skipped'], [open, 'to go']]
+    // An unticked after-release check can't be done yet, so it isn't "to go".
+    const later = items.filter((li) => li.matches(OPEN) && li.dataset.agent === 'after_release').length;
+    const open = items.length - done - problems - skipped - later;
+    const tally = [[done, 'done'], [problems, 'problems'], [skipped, 'skipped']];
+    if (later) tally.push([later, 'after release']);
+    tally.push([open, 'to go']);
+    document.getElementById('summary').innerHTML = tally
       .map(([n, what]) => '<span><b>' + n + '</b> ' + what + '</span>').join('');
   }
 

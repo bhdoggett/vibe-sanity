@@ -108,6 +108,8 @@ h1 {
 .strip button.skipped { background: var(--skipped); }
 /* Still open, but automated tests cover it: the blue of its "Covered by tests" badge. */
 .strip button.covered { background: color-mix(in srgb, var(--covered) 45%, var(--open)); }
+/* Can only be checked once the release is public: muted, and not counted as "to go". */
+.strip button.after-release { background: color-mix(in srgb, var(--muted) 35%, var(--open)); }
 .strip-label {
   height: 18px;
   font-size: 12px;
@@ -290,6 +292,7 @@ textarea.note {
 .agent-covered { --tone: var(--covered); }
 .agent-needs_human { --tone: var(--covered); }
 .agent-blocked { --tone: var(--skipped); }
+.agent-after_release { --tone: var(--muted); }
 /* Evidence and the recording each get a row of their own under the note. */
 .agent details { display: block; margin: 4px 0 0; }
 .agent details[open] { margin: 6px 0 0; }
