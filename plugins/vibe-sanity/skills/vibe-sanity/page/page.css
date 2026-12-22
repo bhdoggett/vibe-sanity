@@ -85,6 +85,8 @@ h1 {
   font: 700 24px/1.2 var(--title-font);
   letter-spacing: -0.01em;
 }
+/* Repo, branch, commit and date, under the title. */
+.meta { margin: 4px 0 0; color: var(--muted); font-size: 13px; }
 .tally { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
 .tally { display: flex; gap: 14px; }
 .tally b { color: var(--ink); font-weight: 600; }

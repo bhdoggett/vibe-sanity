@@ -8,7 +8,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, wr
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { type PageState, parsePageState, parseResults, renderHtml, resolvePath } from "./checklist.ts";
-import { commitExists, type GitState, gitState, gitStateOrNone, isAncestor, pathsDirty, resolveRef } from "./git.ts";
+import { commitExists, type GitState, gitState, gitStateOrNone, isAncestor, pathsDirty, repoName, resolveRef } from "./git.ts";
 import { checkCarried } from "./carry.ts";
 import { buildRelease, findSources } from "./release.ts";
 import { type ReleaseStart, storeFor } from "./history.ts";
@@ -501,9 +501,18 @@ export function cmdImport(args: Args): number {
 
 // ---------- report, serve, render ----------
 
+/** The name of the repo a run folder is in, or undefined outside a repo. */
+export function repoOf(dir: string): string | undefined {
+  try {
+    return repoName(gitState(dir).root);
+  } catch {
+    return undefined;
+  }
+}
+
 function writeReport(dir: string, run: Run, state: PageState): string {
   const g = gitStateOrNone(dir);
-  const md = reportMarkdown(buildReport(run, state, g.commit, g.dirty));
+  const md = reportMarkdown(buildReport(run, state, g.commit, g.dirty, { repo: repoOf(dir) }));
   writeFileSync(join(dir, "report.md"), md);
   return md;
 }
@@ -642,6 +651,7 @@ export async function cmdServeRun(args: Args, agent: string): Promise<number> {
     }
   };
   const current = () => reread() ?? run;
+  const repo = repoOf(dir);
   const servingFile = join(dir, "serving.json");
   const cleanup = () => rmSync(servingFile, { force: true });
   const onSignal = (signal: NodeJS.Signals) => {
@@ -653,10 +663,10 @@ export async function cmdServeRun(args: Args, agent: string): Promise<number> {
   let how: "done" | "timeout";
   try {
     ({ how } = await servePage({
-    list: runToChecklist(run, dir, g.commit),
+    list: runToChecklist(run, dir, g.commit, { repo }),
     reload: () => {
       const fresh = reread();
-      return fresh ? runToChecklist(fresh, dir, g.commit) : null;
+      return fresh ? runToChecklist(fresh, dir, g.commit, { repo }) : null;
     },
     agent,
     initial: readState(dir),
@@ -689,7 +699,7 @@ export function cmdRenderRun(args: Args, agent: string): number {
   const run = loadRunChecked(dir);
   const g = gitStateOrNone(dir);
   const output = resolve(str(args, "output") ?? join(dir, "page.html"));
-  writeFileSync(output, renderHtml(runToChecklist(run, dir, g.commit), { agent }));
+  writeFileSync(output, renderHtml(runToChecklist(run, dir, g.commit, { repo: repoOf(dir) }), { agent }));
   console.log(`Wrote ${output}`);
   if (!args.flags["no-open"]) openInBrowser(output);
   return 0;

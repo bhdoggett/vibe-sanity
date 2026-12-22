@@ -496,3 +496,15 @@ test("render of a markdown checklist keys the page by the file's absolute path",
   assert.ok(html.includes(`const KEY = 'vibe-sanity:' + ${JSON.stringify(join(realpathSync(folder), "list.md"))};`) ||
     html.includes(`const KEY = 'vibe-sanity:' + ${JSON.stringify(join(folder, "list.md"))};`), "keyed by path");
 });
+
+test("report and render name the repo: the folder name when there is no origin", () => {
+  const { repo, dir } = setup();
+  const name = repo.split("/").pop()!;
+  const r = cli(repo, {}, "report", dir);
+  assert.equal(r.code, 0, r.err);
+  assert.ok(readFileSync(join(dir, "report.md"), "utf8").includes(`(branch \`feature/lock\`) in ${name}.`));
+  assert.equal(cli(repo, {}, "render", dir, "--no-open").code, 0);
+  const html = readFileSync(join(dir, "page.html"), "utf8");
+  assert.ok(html.includes(`<title>Lock toggle · ${name}</title>`));
+  assert.match(html, new RegExp(`<p class="meta">${name} · branch feature/lock · [0-9a-f]{7} · \\d{4}-\\d{2}-\\d{2}</p>`));
+});

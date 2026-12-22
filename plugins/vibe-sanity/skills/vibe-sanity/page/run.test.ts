@@ -442,3 +442,29 @@ test("page: an after-release check has its own badge, strip segment and tally en
   assert.ok(html.includes("'after release'"));
   assert.ok(html.includes("li.dataset.agent === 'after_release'"));
 });
+
+// ---- page header and report: repo and run details ----
+
+test("page: a meta line under the title with the repo, branch, commit, date and since; the tab names the repo", () => {
+  const run = makeRun([item("a")], { since: "v1.0", dirty: true });
+  const list = runToChecklist(run, "/run", C1, { repo: "wid<get>" });
+  assert.deepEqual(list.meta, ["wid<get>", "branch feature", "1111111 + uncommitted changes", "2026-12-21", "since v1.0"]);
+  const html = renderHtml(list);
+  assert.ok(html.includes('<p class="meta">wid&lt;get&gt; · branch feature · 1111111 + uncommitted changes · 2026-12-21 · since v1.0</p>'), "meta line");
+  assert.ok(html.includes("<title>PR 7 · wid&lt;get&gt;</title>"));
+  assert.ok(html.includes(".meta {"));
+});
+
+test("page: without a repo, the meta line has the rest and the tab is the title", () => {
+  const list = runToChecklist(makeRun([item("a")]), "/run", C1);
+  assert.deepEqual(list.meta, ["branch feature", "1111111", "2026-12-21"]);
+  const html = renderHtml(list);
+  assert.ok(html.includes("<title>PR 7</title>"));
+  assert.equal(renderHtml({ ...list, meta: undefined }).includes('<p class="meta">'), false);
+});
+
+test("report: names the repo when it is known", () => {
+  const run = makeRun([item("p", { status: "pass", evidence: [ev("http")] })]);
+  assert.match(reportMarkdown(buildReport(run, {}, C1, false, { repo: "widget" })), /^Run on `1111111` \(branch `feature`\) in widget\. /m);
+  assert.match(reportMarkdown(buildReport(run, {}, C1, false)), /^Run on `1111111` \(branch `feature`\)\. /m);
+});

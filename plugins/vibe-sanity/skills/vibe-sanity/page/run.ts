@@ -352,11 +352,24 @@ function isCarriedTick(it: RunItem): boolean {
   return !!it.carried && it.evidence.some((e) => e.kind === "person");
 }
 
+/** The details under the page's title: repo, branch, commit, date, and the release's start. */
+function runMeta(run: Run, repo?: string): string[] {
+  return [
+    ...(repo ? [repo] : []),
+    `branch ${run.branch}`,
+    `${run.commit.slice(0, 7)}${run.dirty ? " + uncommitted changes" : ""}`,
+    ...(run.created_at ? [run.created_at.slice(0, 10)] : []),
+    ...(run.since ? [`since ${run.since}`] : []),
+  ];
+}
+
 /** The run as the page's checklist, with each item's status as its agent result. */
-export function runToChecklist(run: Run, dir: string, head: string): Checklist {
+export function runToChecklist(run: Run, dir: string, head: string, opts: { repo?: string } = {}): Checklist {
   return {
     title: run.title,
     key: resolve(dir),
+    meta: runMeta(run, opts.repo),
+    ...(opts.repo ? { repo: opts.repo } : {}),
     intro: [
       ...(run.intro ? [run.intro] : []),
       ...(run.roles.separate ? [] : ["Roles run in one context: the reviewer was not independent of the implementer."]),
@@ -423,6 +436,8 @@ export interface ReportItem {
 
 export interface Report {
   run: Run;
+  /** The repo's name, when known; the report says where the run was. */
+  repo?: string;
   head: string;
   headDirty: boolean;
   items: ReportItem[];
@@ -443,7 +458,7 @@ export interface Report {
  * (covered, blocked, needs_human, never run) needs a person. An after-release
  * check waits in its own bucket, outside the go/no-go.
  */
-export function buildReport(run: Run, state: PageState, head: string, headDirty: boolean): Report {
+export function buildReport(run: Run, state: PageState, head: string, headDirty: boolean, opts: { repo?: string } = {}): Report {
   const items: ReportItem[] = [];
   for (const [si, s] of run.sections.entries()) {
     for (const [ii, item] of s.items.entries()) {
@@ -479,6 +494,7 @@ export function buildReport(run: Run, state: PageState, head: string, headDirty:
   const count = (b: Bucket) => items.filter((i) => i.bucket === b).length;
   return {
     run,
+    ...(opts.repo ? { repo: opts.repo } : {}),
     head,
     headDirty,
     items,
@@ -559,7 +575,7 @@ export function reportMarkdown(rep: Report, link: EvidenceLink = () => undefined
       c.person_checked ? ` · ${c.person_checked} decided by a person` : ""
     }`,
     "",
-    `Run on ${commit} (branch \`${run.branch}\`)${headNote}. ${roles}${run.rounds ? ` ${run.rounds} verify round${run.rounds > 1 ? "s" : ""}.` : ""}`,
+    `Run on ${commit} (branch \`${run.branch}\`)${rep.repo ? ` in ${rep.repo}` : ""}${headNote}. ${roles}${run.rounds ? ` ${run.rounds} verify round${run.rounds > 1 ? "s" : ""}.` : ""}`,
     "",
   ];
   const section = (title: string, bucket: Bucket, empty: string) => {

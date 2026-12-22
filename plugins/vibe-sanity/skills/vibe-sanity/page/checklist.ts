@@ -89,6 +89,10 @@ export interface Checklist {
    * share ticks. The title when unset.
    */
   key?: string;
+  /** Details shown in one muted line under the title: repo, branch, commit, date. */
+  meta?: string[];
+  /** The repo's name, added to the browser tab's title. */
+  repo?: string;
 }
 
 const BULLET = /^(\s*)[-*]\s+(?:\[[ xX]\]\s+)?(.*)$/;
@@ -503,7 +507,7 @@ ${renderItems(s.items, String(i), ctx)}
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${escapeHtml(list.title)}</title>
+<title>${escapeHtml(list.repo ? `${list.title} · ${list.repo}` : list.title)}</title>
 <style>
 ${PAGE_CSS}
 </style>
@@ -517,6 +521,7 @@ ${served ? `<div class="banner banner-stopped" id="server-stopped" role="alert" 
       <h1>${inline(list.title)}</h1>
       <span class="tally" id="summary"></span>
     </div>
+    ${list.meta?.length ? `<p class="meta">${list.meta.map(escapeHtml).join(" · ")}</p>` : ""}
     <div class="strip" id="progress" role="group" aria-label="Progress: one block per test, select one to go to it"></div>
     <div class="strip-label" id="strip-label"></div>
     <div class="tools">
