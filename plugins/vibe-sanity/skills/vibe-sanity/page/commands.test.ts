@@ -436,3 +436,49 @@ test("serveSummary counts carried checks as passed and names them", async () => 
   const { carried: _, ...plain } = counts;
   assert.equal(serveSummary("timeout", plain, "/r/report.md"), "Timed out: 1 failed, 2 need a person, 3 passed, 0 skipped. Report: /r/report.md");
 });
+
+// ---- one server per run ----
+
+test("serve writes serving.json; a second serve of the run says Already serving and exits 0", async () => {
+  const { repo, dir } = setup();
+  const s = await startServe(repo, dir, "--port", "0");
+  try {
+    const info = JSON.parse(readFileSync(join(dir, "serving.json"), "utf8"));
+    assert.deepEqual(Object.keys(info).sort(), ["pid", "started_at", "url"]);
+    assert.equal(info.pid, s.child.pid);
+    assert.equal(info.url, s.url);
+    const second = cli(repo, {}, "serve", dir, "--no-open", "--port", "0");
+    assert.equal(second.code, 0, second.err);
+    assert.equal(second.out.trim(), `Already serving Lock toggle at ${s.url}`);
+    assert.equal((await s.finish()).status, 204);
+    assert.equal(await s.exited, 0, s.io.err);
+  } finally {
+    s.stop();
+  }
+  assert.ok(!existsSync(join(dir, "serving.json")), "removed when serve ends");
+});
+
+test("a stale serving.json is ignored, and SIGTERM removes it", async () => {
+  const { repo, dir } = setup();
+  // This process is alive, but nothing answers at that URL.
+  writeFileSync(join(dir, "serving.json"), JSON.stringify({ pid: process.pid, url: "http://127.0.0.1:1/", started_at: "2026-01-01T00:00:00.000Z" }));
+  const s = await startServe(repo, dir, "--port", "0");
+  try {
+    assert.equal(JSON.parse(readFileSync(join(dir, "serving.json"), "utf8")).pid, s.child.pid);
+    s.child.kill("SIGTERM");
+    await s.exited;
+  } finally {
+    s.stop();
+  }
+  assert.ok(!existsSync(join(dir, "serving.json")), "removed on SIGTERM");
+});
+
+test("render of a markdown checklist keys the page by the file's absolute path", () => {
+  const folder = mkdtempSync(join(tmpdir(), "vs-md-"));
+  writeFileSync(join(folder, "list.md"), "# Same title\n\n## One\n- a test\n");
+  const r = cli(folder, {}, "render", "list.md", "--no-open");
+  assert.equal(r.code, 0, r.err);
+  const html = readFileSync(join(folder, "list.html"), "utf8");
+  assert.ok(html.includes(`const KEY = 'vibe-sanity:' + ${JSON.stringify(join(realpathSync(folder), "list.md"))};`) ||
+    html.includes(`const KEY = 'vibe-sanity:' + ${JSON.stringify(join(folder, "list.md"))};`), "keyed by path");
+});

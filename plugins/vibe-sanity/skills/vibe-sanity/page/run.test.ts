@@ -386,3 +386,11 @@ test("origin person goes only with kind person, and kind person only with origin
   assert.ok(check(ev("person", { origin: "verifier", text: undefined })).includes("item a evidence 2: person evidence must have origin person"));
   assert.deepEqual(check(ev("person", { origin: "person", text: undefined })), []);
 });
+
+test("the page's storage key is the run folder's absolute path", () => {
+  const run = makeRun([item("a")]);
+  assert.equal(runToChecklist(run, "/work/app/.vibe-sanity/runs/main-abc1234", C1).key, "/work/app/.vibe-sanity/runs/main-abc1234");
+  assert.equal(runToChecklist(run, "relative/run", C1).key, join(process.cwd(), "relative/run"));
+  const html = renderHtml(runToChecklist(run, "/work/x/run", C1), { served: true });
+  assert.ok(html.includes(`const KEY = 'vibe-sanity:' + "/work/x/run";`));
+});

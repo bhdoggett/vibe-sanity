@@ -342,3 +342,27 @@ li.flash > .row { animation: flash 1.6s ease-out; border-radius: 8px; }
   li .actions:has(.has-note) { display: flex; }
   .agent, textarea.note { margin-left: 30px; width: calc(100% - 30px); }
 }
+
+/* Served only: fixed above everything, so the person can't miss that saving has stopped. */
+.banner {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 10;
+  padding: 10px 24px;
+  text-align: center;
+  font-weight: 600;
+  color: var(--surface);
+  box-shadow: 0 2px 10px color-mix(in srgb, var(--ink) 25%, transparent);
+}
+.banner[hidden] { display: none; }
+.banner code { background: color-mix(in srgb, var(--surface) 25%, transparent); color: inherit; }
+.banner-stopped { background: var(--problem); font-size: 16px; padding: 16px 24px; }
+/* Softer: the server is still there, and any change on the page keeps it running. */
+.banner-expiring {
+  background: color-mix(in srgb, var(--skipped) 22%, var(--surface));
+  color: var(--ink);
+  font-weight: 500;
+  border-bottom: 1px solid var(--skipped);
+}

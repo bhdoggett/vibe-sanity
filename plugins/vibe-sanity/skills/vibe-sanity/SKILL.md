@@ -74,7 +74,8 @@ report shows them.
 ## 5. The person (serve)
 
 Serve the page in the background, output to a log. It exits when the person
-presses Done (or after `--timeout-hours`, default 12):
+presses Done, or when nothing has happened on the page for `--timeout-hours`
+(default 12):
 
 ```bash
 $CLI serve <run> --agent <your name> > <log> 2>&1
@@ -84,8 +85,15 @@ It refuses an invalid run and lists every problem. It logs
 `Serving … at http://127.0.0.1:<port>/`; give the person that URL and a
 one-line tally (N failed, M need a person, K passed). Their ticks, problems
 and notes save to `page-state.json` as they go, and `report.md` is rewritten
-on every change. A person's tick counts as evidence in the report; marks the
-page filled in from the verifier's statuses don't.
+on every change, from the run.json as it is then. A person's tick counts as
+evidence in the report; marks the page filled in from the verifier's
+statuses don't.
+
+A run keeps the same URL each time it is served (another port only when that
+one is taken). If the server has stopped, the page says so and keeps the
+ticks in the browser: serve the run again and reload the page to save them.
+Serving a run that is already served prints `Already serving … at <url>` and
+starts nothing.
 
 ## 6. Report
 

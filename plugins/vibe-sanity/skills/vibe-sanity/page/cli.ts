@@ -15,7 +15,8 @@
 //                             [--origin verifier|reviewer|runner|implementer]
 //                             kinds: http, recording (.gif .mp4 .webm), screenshot (.png .jpg .webp), log, code, test
 //   node cli.ts import   <run> <results.json>                     bring in the runner's results
-//   node cli.ts serve    <run> [--port 0] [--no-open] [--timeout-hours 12]
+//   node cli.ts serve    <run> [--port <n>] [--no-open] [--timeout-hours 12]
+//                             stops after --timeout-hours with no activity on the page; one server per run
 //   node cli.ts report   <run>                                    write and print report.md
 //   node cli.ts render   <run> [--output <html>]
 //   node cli.ts history  save <run>                               copy a run into this repo's saved history
@@ -25,7 +26,7 @@
 // serve, render, report and share validate the whole run.json first and
 // refuse an invalid one. A plain markdown checklist still works too:
 //
-//   node cli.ts serve  <checklist.md> [--results <json>] [--port 0] [--agent <name>] [--no-open]
+//   node cli.ts serve  <checklist.md> [--results <json>] [--port <n>] [--agent <name>] [--no-open]
 //   node cli.ts render <checklist.md> [--results <json>] [--output <html>] [--agent <name>] [--no-open]
 
 import { readFileSync } from "node:fs";
@@ -80,6 +81,7 @@ const agent = (typeof args.flags.agent === "string" && args.flags.agent) || (pro
 /** A markdown checklist with the agent's results attached. */
 async function loadChecklist(source: string): Promise<Checklist> {
   const list = parseChecklist(await readFile(source, "utf8"));
+  list.key = resolve(source);
   const resultsArg = args.flags.results;
   if (typeof resultsArg === "string") {
     const resultsFile = resolve(resultsArg);
@@ -124,7 +126,7 @@ async function serveMarkdown(source: string): Promise<number> {
     list,
     agent,
     initial: parsePageState(saved?.state) ?? {},
-    port: Number(args.flags.port ?? 0),
+    port: typeof args.flags.port === "string" ? Number(args.flags.port) : undefined,
     open: !args.flags["no-open"],
     timeoutHours: Number(args.flags["timeout-hours"] ?? 12),
     banner: [`Results: ${markdownPath}`],

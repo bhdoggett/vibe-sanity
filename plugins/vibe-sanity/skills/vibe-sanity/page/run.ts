@@ -354,6 +354,7 @@ function isCarriedTick(it: RunItem): boolean {
 export function runToChecklist(run: Run, dir: string, head: string): Checklist {
   return {
     title: run.title,
+    key: resolve(dir),
     intro: [
       ...(run.intro ? [run.intro] : []),
       ...(run.roles.separate ? [] : ["Roles run in one context: the reviewer was not independent of the implementer."]),

@@ -579,8 +579,48 @@ export function serveSummary(how: "done" | "timeout", c: Report["counts"], repor
   return `${how === "done" ? "Done" : "Timed out"}: ${c.failed} failed, ${c.needs_person} need a person, ${passed}, ${c.skipped} skipped. Report: ${reportPath}`;
 }
 
+/** What serving.json holds while a run is served. */
+interface Serving {
+  pid: number;
+  url: string;
+  started_at: string;
+}
+
+/** The server already serving this run, or null when there is none or serving.json is stale. */
+async function liveServer(dir: string): Promise<Serving | null> {
+  let info: Serving;
+  try {
+    info = JSON.parse(readFileSync(join(dir, "serving.json"), "utf8"));
+    process.kill(info.pid, 0);
+  } catch {
+    return null;
+  }
+  try {
+    const r = await fetch(new URL("ping", info.url), { signal: AbortSignal.timeout(2000) });
+    return r.ok ? info : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The run's title for a message, without validating the run. */
+function rawTitle(dir: string): string {
+  try {
+    return readRaw(dir).title || basename(dir);
+  } catch {
+    return basename(dir);
+  }
+}
+
 export async function cmdServeRun(args: Args, agent: string): Promise<number> {
   const dir = runDir(args.positional[0]);
+  // One server per run: a second one would save over the first's ticks.
+  const live = await liveServer(dir);
+  if (live) {
+    console.log(`Already serving ${rawTitle(dir)} at ${live.url}`);
+    if (!args.flags["no-open"]) openInBrowser(live.url);
+    return 0;
+  }
   let run = loadRunChecked(dir);
   const g = gitStateOrNone(dir);
   // run.json can change while the page is open (a verify round adds items and
@@ -601,7 +641,17 @@ export async function cmdServeRun(args: Args, agent: string): Promise<number> {
     }
   };
   const current = () => reread() ?? run;
-  const { how } = await servePage({
+  const servingFile = join(dir, "serving.json");
+  const cleanup = () => rmSync(servingFile, { force: true });
+  const onSignal = (signal: NodeJS.Signals) => {
+    cleanup();
+    process.exit(signal === "SIGINT" ? 130 : 143);
+  };
+  process.once("SIGINT", onSignal);
+  process.once("SIGTERM", onSignal);
+  let how: "done" | "timeout";
+  try {
+    ({ how } = await servePage({
     list: runToChecklist(run, dir, g.commit),
     reload: () => {
       const fresh = reread();
@@ -609,17 +659,26 @@ export async function cmdServeRun(args: Args, agent: string): Promise<number> {
     },
     agent,
     initial: readState(dir),
-    port: Number(str(args, "port") ?? 0),
+    port: str(args, "port") !== undefined ? Number(str(args, "port")) : undefined,
     open: !args.flags["no-open"],
     timeoutHours: Number(str(args, "timeout-hours") ?? 12),
     banner: [`Report: ${join(dir, "report.md")}`],
+    onListen: (url) => {
+      const info: Serving = { pid: process.pid, url, started_at: new Date().toISOString() };
+      writeFileSync(servingFile, JSON.stringify(info, null, 2) + "\n");
+    },
     save: async (state, finished) => {
       writeFileSync(join(dir, "page-state.json"), JSON.stringify({ ...state }, null, 2));
       if (finished) writeFileSync(join(dir, "finished"), new Date().toISOString() + "\n");
       writeReport(dir, current(), state);
       if (finished) saveOrWarn(dir);
     },
-  });
+    }));
+  } finally {
+    cleanup();
+    process.off("SIGINT", onSignal);
+    process.off("SIGTERM", onSignal);
+  }
   console.log(serveSummary(how, buildReport(current(), readState(dir), g.commit, g.dirty).counts, join(dir, "report.md")));
   return 0;
 }

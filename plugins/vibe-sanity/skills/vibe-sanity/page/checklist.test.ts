@@ -300,3 +300,22 @@ test("copy buttons appear only where the server can copy files", () => {
   assertStringIncludes(renderHtml(list, { served: true, media, copyFiles: true }), 'class="copy-media"');
   assertEquals(renderHtml(list, { served: true, media, copyFiles: false }).includes('class="copy-media"'), false);
 });
+
+test("renderHtml served: a heartbeat, the stopped and stopping banners, and unsaved changes kept for replay", () => {
+  const list = parseChecklist("# T\n## A\n- a\n");
+  const served = renderHtml(list, { served: true });
+  assertStringIncludes(served, "fetch('/ping')");
+  assertStringIncludes(served, "20000");
+  assertStringIncludes(served, "The server has stopped. Your ticks and notes are kept in this browser. Run <code>serve</code> for this run again and reload this page to save them.");
+  assertStringIncludes(served, "The server stops at ' + ");
+  assertStringIncludes(served, "' unless something changes on this page.");
+  assertStringIncludes(served, "KEY + ':unsaved'");
+  assertStringIncludes(served, "Restored your unsaved changes from this browser");
+  assertStringIncludes(served, 'class="banner banner-stopped"');
+  assertStringIncludes(served, ".banner-stopped {");
+  // A saved page has no server to ping.
+  assertEquals(renderHtml(list).includes('id="server-stopped"'), false);
+  // Keyed by the checklist's key when it has one, else by the title.
+  assertStringIncludes(renderHtml(list), `const KEY = 'vibe-sanity:' + "T";`);
+  assertStringIncludes(renderHtml({ ...list, key: "/a/run" }), `const KEY = 'vibe-sanity:' + "/a/run";`);
+});

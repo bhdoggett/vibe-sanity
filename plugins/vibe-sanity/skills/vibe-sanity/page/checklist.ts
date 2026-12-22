@@ -28,7 +28,8 @@
  *
  * Each test can be ticked, marked as a problem (tested, and something is
  * wrong), marked skipped (not tested, on purpose) or given a note. The page
- * keeps that in localStorage, keyed by the title, so a reload keeps progress.
+ * keeps that in localStorage, keyed by the checklist's path (or its title), so a
+ * reload keeps progress.
  * "Hide completed" and "Hide skipped" filter them out. "Copy results" puts a
  * markdown summary on the clipboard, problems first, ready to paste into a PR.
  *
@@ -82,6 +83,12 @@ export interface Checklist {
   notCovered?: string[];
   /** Checks from the earlier run that no longer apply, shown collapsed like Not covered. */
   retired?: { text: string; reason: string }[];
+  /**
+   * What the page's browser storage is keyed by: the run folder's or the
+   * markdown file's absolute path, so two checklists with the same title never
+   * share ticks. The title when unset.
+   */
+  key?: string;
 }
 
 const BULLET = /^(\s*)[-*]\s+(?:\[[ xX]\]\s+)?(.*)$/;
@@ -500,6 +507,8 @@ ${PAGE_CSS}
 </style>
 </head>
 <body>
+${served ? `<div class="banner banner-stopped" id="server-stopped" role="alert" hidden>The server has stopped. Your ticks and notes are kept in this browser. Run <code>serve</code> for this run again and reload this page to save them.</div>
+<div class="banner banner-expiring" id="server-expiring" role="status" hidden></div>` : ""}
 <header>
   <div class="head">
     <div class="title-row">
@@ -527,34 +536,71 @@ ${sections}
 </main>
 <script>
 (async () => {
-  const KEY = 'vibe-sanity:' + ${JSON.stringify(list.title)};
+  const KEY = 'vibe-sanity:' + ${JSON.stringify(list.key ?? list.title)};
+  const UNSAVED = KEY + ':unsaved';
   const SERVED = ${served ? "true" : "false"};
   const AGENT = ${JSON.stringify(ctx.agent)};
   const state = JSON.parse(localStorage.getItem(KEY) || '{}');
-  // Served, the file the server keeps is the record: it wins over this browser's copy.
+  // Served, the file the server keeps is the record: it wins over this
+  // browser's copy, unless this browser has changes the server never got
+  // (it had stopped). Those are pushed again below.
+  let restored = false;
   if (SERVED) {
-    try {
-      const r = await fetch('/state');
-      if (r.ok) {
-        const remote = await r.json();
-        if (remote && Object.keys(remote).length) {
-          for (const k of Object.keys(state)) delete state[k];
-          Object.assign(state, remote);
+    restored = localStorage.getItem(UNSAVED) === '1' && Object.keys(state).length > 0;
+    if (!restored) {
+      try {
+        const r = await fetch('/state');
+        if (r.ok) {
+          const remote = await r.json();
+          if (remote && Object.keys(remote).length) {
+            for (const k of Object.keys(state)) delete state[k];
+            Object.assign(state, remote);
+          }
         }
-      }
-    } catch (e) { /* the server is gone; carry on with this browser's copy */ }
+      } catch (e) { /* the server is gone; carry on with this browser's copy */ }
+    }
   }
   const items = [...document.querySelectorAll('li[data-id]')];
   const sectionsEl = [...document.querySelectorAll('section')];
   const savedLabel = document.getElementById('saved');
   let pending = null;
+
+  // The heartbeat: a banner when the server has stopped, and a softer one
+  // when it is about to stop for lack of activity. A ping is not activity.
+  const stoppedBanner = document.getElementById('server-stopped');
+  const expiringBanner = document.getElementById('server-expiring');
+  const stopped = () => { stoppedBanner.hidden = false; expiringBanner.hidden = true; };
+  const ping = () => fetch('/ping')
+    .then((r) => (r.ok ? r.json() : Promise.reject(new Error('no server'))))
+    .then((p) => {
+      stoppedBanner.hidden = true;
+      const at = new Date(p.expires_at);
+      const soon = at.getTime() - Date.now() < 30 * 60 * 1000;
+      const hhmm = String(at.getHours()).padStart(2, '0') + ':' + String(at.getMinutes()).padStart(2, '0');
+      expiringBanner.textContent = 'The server stops at ' + hhmm + ' unless something changes on this page.';
+      expiringBanner.hidden = !soon;
+    })
+    .catch(stopped);
+  if (SERVED) { ping(); setInterval(ping, 20000); }
   // Sent a moment after the last change, so typing a note is one save, not one per key.
-  const push = () => fetch('/state', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(state) })
-    .then((r) => { savedLabel.textContent = r.ok ? 'Saved' : 'Not saved'; })
-    .catch(() => { savedLabel.textContent = 'Not saved: the server has stopped'; });
+  let changes = 0;
+  const push = () => {
+    const sent = changes;
+    return fetch('/state', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(state) })
+    .then((r) => {
+      if (!r.ok) throw new Error('not saved');
+      if (changes === sent) localStorage.removeItem(UNSAVED);
+      savedLabel.textContent = restored ? 'Restored your unsaved changes from this browser' : 'Saved';
+      restored = false;
+    })
+    .catch(() => { savedLabel.textContent = 'Not saved: the server has stopped'; stopped(); ping(); });
+  };
   const save = () => {
     localStorage.setItem(KEY, JSON.stringify(state));
     if (!SERVED) return;
+    // Cleared once the server has it; until then this browser's copy is the newer one.
+    localStorage.setItem(UNSAVED, '1');
+    changes++;
     savedLabel.textContent = 'Saving…';
     clearTimeout(pending);
     pending = setTimeout(push, 400);

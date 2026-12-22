@@ -3,7 +3,7 @@
  * recordings it names, and the Done button. Used for both a run folder and a
  * plain markdown checklist; what gets written on each save is the caller's.
  */
-import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { readFile } from "node:fs/promises";
 import { spawn, spawnSync } from "node:child_process";
 import { extname } from "node:path";
@@ -77,14 +77,55 @@ export interface ServeOptions {
   initial: PageState;
   /** Called on every change, and once more at the end with finished set. */
   save: (state: PageState, finished: boolean) => Promise<void>;
+  /** A fixed port. Without one, the checklist's preferred port, or any free one when that is taken. */
   port?: number;
   open?: boolean;
+  /** How long the server waits with no request before it stops. Default 12 hours. */
   timeoutHours?: number;
+  /** The same in milliseconds, for tests; wins over timeoutHours. */
+  timeoutMs?: number;
   /** Printed once the server is listening, after the URL. */
   banner?: string[];
+  /** Called with the URL once the server is listening. */
+  onListen?: (url: string) => void;
 }
 
-/** Serves until Done or the timeout; resolves with how it ended and the final state. */
+/**
+ * The port a checklist tries first: the same on every restart, so the page's
+ * origin (and its browser storage) stays the same. Derived from the run
+ * folder's absolute path, so two repos or worktrees with the same run name
+ * get different ports.
+ */
+export function preferredPort(key: string): number {
+  // FNV-1a, 32 bits.
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < key.length; i++) {
+    hash ^= key.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return 20000 + (hash % 20000);
+}
+
+/** Listens on `port`, or on any free port when `fallback` is set and that one is taken. */
+function listen(server: Server, port: number, fallback: boolean): Promise<void> {
+  return new Promise((ready, fail) => {
+    const onError = (e: NodeJS.ErrnoException) => {
+      if (!fallback || e.code !== "EADDRINUSE") return fail(e);
+      server.listen(0, "127.0.0.1", ready);
+    };
+    server.once("error", onError);
+    server.listen(port, "127.0.0.1", () => {
+      server.off("error", onError);
+      ready();
+    });
+  });
+}
+
+/**
+ * Serves until Done, or until no request has come for the timeout; resolves
+ * with how it ended and the final state. The page's heartbeat (`/ping`) does
+ * not count as a request, so an open tab alone does not keep it running.
+ */
 export async function servePage(opts: ServeOptions): Promise<{ how: "done" | "timeout"; state: PageState }> {
   // A page from http:// may not load file:// images, so the server hands out
   // the recordings itself, and only the ones the checklist names.
@@ -99,15 +140,29 @@ export async function servePage(opts: ServeOptions): Promise<{ how: "done" | "ti
 
   let finish!: (how: "done" | "timeout") => void;
   const ended = new Promise<"done" | "timeout">((done) => (finish = done));
-  const timer = setTimeout(() => finish("timeout"), (opts.timeoutHours ?? 12) * 3_600_000);
+  const timeoutMs = opts.timeoutMs ?? (opts.timeoutHours ?? 12) * 3_600_000;
+  let expiresAt = 0;
+  let timer: NodeJS.Timeout | undefined;
+  const active = () => {
+    clearTimeout(timer);
+    expiresAt = Date.now() + timeoutMs;
+    timer = setTimeout(() => finish("timeout"), timeoutMs);
+  };
+  active();
 
-  let port = opts.port ?? 0;
+  const fixed = opts.port !== undefined && Number.isFinite(opts.port);
+  let port = fixed ? opts.port! : opts.list.key ? preferredPort(opts.list.key) : 0;
   const server = createServer(async (req, res) => {
     // Only the page itself may talk to this server; see guard.ts.
     if (!requestAllowed({ method: req.method ?? "", host: req.headers.host, origin: req.headers.origin, port })) {
       return void res.writeHead(403).end("forbidden");
     }
     const path = new URL(req.url ?? "/", "http://localhost").pathname;
+    if (req.method === "GET" && path === "/ping") {
+      return void res.writeHead(200, { "content-type": "application/json" })
+        .end(JSON.stringify({ expires_at: new Date(expiresAt).toISOString() }));
+    }
+    active();
     if (req.method === "GET" && path === "/") {
       const fresh = opts.reload?.();
       if (fresh) build(fresh);
@@ -136,11 +191,13 @@ export async function servePage(opts: ServeOptions): Promise<{ how: "done" | "ti
     res.writeHead(404).end("not found");
   });
 
-  await new Promise<void>((ready) => server.listen(port, "127.0.0.1", ready));
+  // Never take over another process's port: when the preferred one is taken, any free one.
+  await listen(server, port, !fixed && port !== 0);
   const address = server.address();
   if (typeof address === "object" && address) port = address.port;
   const url = `http://127.0.0.1:${port}/`;
   await opts.save(state, false);
+  opts.onListen?.(url);
   console.log(`Serving ${opts.list.title} at ${url}`);
   for (const line of opts.banner ?? []) console.log(line);
   if (opts.open !== false) openInBrowser(url);
