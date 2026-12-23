@@ -145,3 +145,12 @@ export function repoName(root: string): string {
   }
   return name || basename(root);
 }
+
+/**
+ * Where a checklist's checks come from, for the line above its title: repo,
+ * the PR when one is open for the branch (else the branch), commit.
+ */
+export function pageContext(g: GitState, pr: number | null, extra: string[] = []): string[] {
+  if (g.commit === "0000000") return extra;
+  return [repoName(g.root), pr ? `PR ${pr}` : `branch ${g.branch}`, g.commit.slice(0, 7), ...extra];
+}

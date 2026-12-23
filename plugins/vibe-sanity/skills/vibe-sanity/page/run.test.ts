@@ -246,7 +246,7 @@ test("a run's steps are instructions under the check, not checkboxes or progress
   const list = runToChecklist(run, "/run", C1);
   assert.deepEqual(list.sections[0].items[0].children, []);
   const html = renderHtml(list);
-  assert.match(html, /<ol class="how"><li>Open e2e_1<\/li><li>Turn <strong>Lock<\/strong> off<\/li><\/ol>/);
+  assert.match(html, /<ol class="how"><li><button type="button" class="step"[^>]*>1<\/button><span>Open e2e_1<\/span><\/li><li><button type="button" class="step"[^>]*>2<\/button><span>Turn <strong>Lock<\/strong> off<\/span><\/li><\/ol>/);
   assert.equal((html.match(/<li data-id=/g) ?? []).length, 1, "one checkbox: the check itself");
   assert.equal((html.match(/type="checkbox"/g) ?? []).length, 1);
 });
@@ -452,14 +452,19 @@ test("page: an after-release check has its own badge, strip segment and tally en
 
 // ---- page header and report: repo and run details ----
 
-test("page: a meta line under the title with the repo, branch, commit, date and since; the tab names the repo", () => {
+test("page: a meta line above the title with the repo, branch, commit, date and since; the tab names the repo", () => {
   const run = makeRun([item("a")], { since: "v1.0", dirty: true });
   const list = runToChecklist(run, "/run", C1, { repo: "wid<get>" });
   assert.deepEqual(list.meta, ["wid<get>", "branch feature", "1111111 + uncommitted changes", "2026-12-21", "since v1.0"]);
   const html = renderHtml(list);
-  assert.ok(html.includes('<p class="meta">wid&lt;get&gt; · branch feature · 1111111 + uncommitted changes · 2026-12-21 · since v1.0</p>'), "meta line");
+  assert.ok(html.includes('<p class="meta">wid&lt;get&gt;<span aria-hidden="true"> / </span>branch feature<span aria-hidden="true"> / </span>1111111 + uncommitted changes<span aria-hidden="true"> / </span>2026-12-21<span aria-hidden="true"> / </span>since v1.0</p>'), "meta line");
   assert.ok(html.includes("<title>PR 7 · wid&lt;get&gt;</title>"));
   assert.ok(html.includes(".meta {"));
+});
+
+test("page: the meta line names the PR in place of the branch, and the round after the first", () => {
+  const list = runToChecklist(makeRun([item("a")], { rounds: 2 }), "/run", C1, { repo: "widget", pr: 12 });
+  assert.deepEqual(list.meta, ["widget", "PR 12", "1111111", "2026-12-21", "round 2"]);
 });
 
 test("page: without a repo, the meta line has the rest and the tab is the title", () => {

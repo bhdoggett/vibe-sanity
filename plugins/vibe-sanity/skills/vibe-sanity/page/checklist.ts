@@ -9,7 +9,7 @@
  *   Any paragraph               intro text, shown under the title
  *   ## Section                  a group of tests
  *   - Test step                 a checkbox
- *     - Detail                  a nested checkbox under the one above
+ *     - Detail                  a numbered step of the test above
  *   Plain line in a section     a note shown above the section's tests
  *
  * `- [ ]` and `- [x]` prefixes are accepted and the box state ignored. Inline
@@ -35,7 +35,7 @@
  *
  * `serve` serves the same page from a local server instead of a file. Every
  * tick and note is saved to a results file (JSON and markdown) next to the
- * checklist as it changes, so Claude can read them, and "Done — send to
+ * checklist as it changes, so Claude can read them, and "Send to
  * Claude" ends the method, so a run in the background reports back by itself.
  */
 import { createHash } from "node:crypto";
@@ -61,8 +61,9 @@ export interface Item {
   /**
    * How to do the check, shown as a numbered list under it: no checkboxes
    * and no blocks in the progress bar, since the check's one status covers
-   * them. A run's steps come here; a markdown checklist's nested bullets are
-   * children, each its own checkbox.
+   * them. A step's number can be marked as followed; with every step
+   * followed, the check ticks itself. A run's steps and a markdown
+   * checklist's nested bullets both come here.
    */
   steps?: string[];
   agent?: AgentResult;
@@ -94,7 +95,7 @@ export interface Checklist {
   key?: string;
   /** The run folder's or file's absolute path: the server's preferred port comes from it. */
   home?: string;
-  /** Details shown in one muted line under the title: repo, branch, commit, date. */
+  /** Details in one muted line above the title: repo, PR or branch, commit, date. Empty for a file outside a repo. */
   meta?: string[];
   /** The repo's name, added to the browser tab's title. */
   repo?: string;
@@ -106,9 +107,9 @@ export function parseChecklist(markdown: string): Checklist {
   const list: Checklist = { title: "Test checklist", intro: [], sections: [] };
   let section: Section | undefined;
   let titleSeen = false;
-  // Each entry is the item at one indent depth, so a deeper bullet nests
-  // under the nearest shallower one.
-  let stack: { indent: number; item: Item }[] = [];
+  // The test the last bullet belongs to. A bullet indented under it is one
+  // of its steps, however deep; the next bullet at its depth or less is a new test.
+  let test: { indent: number; item: Item } | undefined;
 
   for (const raw of markdown.split("\n")) {
     const line = raw.replace(/\s+$/, "");
@@ -125,7 +126,7 @@ export function parseChecklist(markdown: string): Checklist {
     if (h2) {
       section = { heading: h2[1].trim(), notes: [], items: [] };
       list.sections.push(section);
-      stack = [];
+      test = undefined;
       continue;
     }
     const bullet = line.match(BULLET);
@@ -135,22 +136,23 @@ export function parseChecklist(markdown: string): Checklist {
         list.sections.push(section);
       }
       const indent = bullet[1].replace(/\t/g, "  ").length;
-      const item: Item = { text: bullet[2].trim(), children: [] };
-      while (stack.length && stack[stack.length - 1].indent >= indent) {
-        stack.pop();
+      if (test && indent > test.indent) {
+        (test.item.steps ??= []).push(bullet[2].trim());
+        continue;
       }
-      const parent = stack[stack.length - 1];
-      (parent ? parent.item.children : section.items).push(item);
-      stack.push({ indent, item });
+      const item: Item = { text: bullet[2].trim(), children: [] };
+      section.items.push(item);
+      test = { indent, item };
       continue;
     }
-    // A plain line indented under a bullet continues that bullet's text.
-    const last = stack[stack.length - 1];
-    if (last && /^\s+/.test(line)) {
-      last.item.text += ` ${line.trim()}`;
+    // A plain line indented under a bullet continues that bullet's text: the last step's, else the test's.
+    if (test && /^\s+/.test(line)) {
+      const steps = test.item.steps;
+      if (steps?.length) steps[steps.length - 1] += ` ${line.trim()}`;
+      else test.item.text += ` ${line.trim()}`;
       continue;
     }
-    stack = [];
+    test = undefined;
     (section ? section.notes : list.intro).push(line.trim());
   }
   return list;
@@ -199,16 +201,18 @@ export function itemIndex(list: Checklist): IndexedItem[] {
 }
 
 /** What the page saves per test id. */
-export type PageState = Record<string, { done?: boolean; skipped?: boolean; problem?: boolean; note?: string; seeded?: boolean }>;
+/** steps: the indexes of the steps marked as followed. */
+export type PageState = Record<string, { done?: boolean; skipped?: boolean; problem?: boolean; note?: string; seeded?: boolean; steps?: number[] }>;
 
 /** The page's saved state, or null when it is not one. */
 export function parsePageState(raw: unknown): PageState | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   for (const v of Object.values(raw)) {
     if (!v || typeof v !== "object") return null;
-    const { done, skipped, problem, note, seeded } = v as Record<string, unknown>;
+    const { done, skipped, problem, note, seeded, steps } = v as Record<string, unknown>;
     if ([done, skipped, problem, seeded].some((b) => b !== undefined && typeof b !== "boolean")) return null;
     if (note !== undefined && typeof note !== "string") return null;
+    if (steps !== undefined && !(Array.isArray(steps) && steps.every((n) => Number.isInteger(n) && n >= 0))) return null;
   }
   return raw as PageState;
 }
@@ -435,24 +439,31 @@ function renderItems(items: Item[], prefix: string, ctx: RenderContext, depth = 
       a?.video ? `data-agent-video="${escapeHtml(a.video)}"` : "",
     ].filter(Boolean).join(" ");
     // A test with steps under it folds them away.
-    const fold = item.children.length
+    const stepCount = countItems(item.children) + (item.steps?.length ?? 0);
+    const fold = stepCount
       ? `<button type="button" class="fold" aria-expanded="true" aria-label="Show or hide steps"><i class="chev"></i></button>`
       : `<span class="fold-spacer"></span>`;
-    const steps = item.children.length
-      ? `<span class="steps">${countItems(item.children)} steps</span>`
+    const steps = stepCount
+      ? `<span class="steps">${stepCount} ${stepCount === 1 ? "step" : "steps"}</span>`
       : "";
     return `<li ${data}>
   <div class="row">
     ${fold}
     <label><input type="checkbox"><span>${inline(item.text)}${steps}</span></label>
     <div class="actions">
-      <button type="button" class="problem-toggle" title="Tested, and something is wrong: say what in the note">Problem</button>
-      <button type="button" class="skip-toggle" title="Not tested, on purpose">Skip</button>
-      <button type="button" class="note-toggle" title="Add a note">Note</button>
+      <button type="button" class="problem-toggle" data-key="!" aria-keyshortcuts="Shift+1" title="Tested, and something is wrong: say what in the note">Problem</button>
+      <button type="button" class="skip-toggle" data-key="s" aria-keyshortcuts="s" title="Not tested, on purpose">Skip</button>
+      <button type="button" class="note-toggle" data-key="n" aria-keyshortcuts="n" title="Add a note">Note</button>
     </div>
   </div>
   ${a ? renderAgent(a, ctx) : ""}
-  ${item.steps?.length ? `<ol class="how">${item.steps.map((s) => `<li>${inline(s)}</li>`).join("")}</ol>` : ""}
+  ${
+    item.steps?.length
+      ? `<ol class="how">${item.steps
+        .map((s, n) => `<li><button type="button" class="step" aria-pressed="false" aria-label="Step ${n + 1} followed">${n + 1}</button><span>${inline(s)}</span></li>`)
+        .join("")}</ol>`
+      : ""
+  }
   <textarea class="note" placeholder="What you saw: ids, steps, anything odd" hidden></textarea>
   ${renderItems(item.children, id, ctx, depth + 1)}
 </li>`;
@@ -481,16 +492,16 @@ function renderRetired(items: { text: string; reason: string }[]): string {
 
 /**
  * The page. `served` is for `serve`: the page then loads and saves its state
- * through the local server, and offers "Done — send to <agent>".
+ * through the local server, and offers "Send to <agent>" in the dock.
  */
 export function renderHtml(
   list: Checklist,
-  opts: { served?: boolean; media?: MediaUrl; agent?: string; copyFiles?: boolean; restart?: string } = {},
+  opts: { served?: boolean; theme?: "dark" | "light" | null; media?: MediaUrl; agent?: string; copyFiles?: boolean; restart?: string } = {},
 ): string {
   const served = !!opts.served;
   const ctx: RenderContext = {
     media: opts.media ?? fileUrl,
-    agent: opts.agent || "Claude",
+    agent: opts.agent || "Agent",
     copyFiles: opts.copyFiles ?? process.platform === "darwin",
   };
   const intro = [
@@ -513,12 +524,20 @@ ${renderItems(s.items, String(i), ctx)}
   const agent = escapeHtml(ctx.agent);
 
   return `<!DOCTYPE html>
-<html lang="en">
+<html lang="en"${served && opts.theme ? ` data-theme="${opts.theme}"` : ""}>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${escapeHtml(list.repo ? `${list.title} · ${list.repo}` : list.title)}</title>
-<style>
+${
+    served
+      ? ""
+      : `<script>
+// A theme picked with the t key; without one the page follows the system. Served, the server keeps it for every checklist and puts it on <html>.
+try { const t = localStorage.getItem('vibe-sanity:theme'); if (t) document.documentElement.dataset.theme = t; } catch {}
+</script>
+`
+  }<style>
 ${PAGE_CSS}
 </style>
 </head>
@@ -526,26 +545,25 @@ ${PAGE_CSS}
 <header>
 ${served ? `<div class="banner banner-stopped" id="server-stopped" role="alert" hidden>The server has stopped. Your ticks and notes are kept in this browser. ${
   opts.restart
-    ? `Ask ${escapeHtml(opts.agent || "Claude")} to run <code id="restart-cmd">${escapeHtml(opts.restart)}</code> <button type="button" class="copy-cmd">copy</button> then reload this page to save them.`
-    : `Ask ${escapeHtml(opts.agent || "Claude")} to serve this checklist again, then reload this page to save them.`
+    ? `Ask ${escapeHtml(opts.agent || "Agent")} to run <code id="restart-cmd">${escapeHtml(opts.restart)}</code> <button type="button" class="copy-cmd">copy</button> then reload this page to save them.`
+    : `Ask ${escapeHtml(opts.agent || "Agent")} to serve this checklist again, then reload this page to save them.`
 }</div>
 <div class="banner banner-expiring" id="server-expiring" role="status" hidden></div>` : ""}
   <div class="head">
+    ${list.meta?.length ? `<p class="meta">${list.meta.map(escapeHtml).join('<span aria-hidden="true"> / </span>')}</p>` : ""}
     <div class="title-row">
       <h1>${inline(list.title)}</h1>
       <span class="tally" id="summary"></span>
     </div>
-    ${list.meta?.length ? `<p class="meta">${list.meta.map(escapeHtml).join(" · ")}</p>` : ""}
     <div class="strip" id="progress" role="group" aria-label="Progress: one block per test, select one to go to it"></div>
     <div class="strip-label" id="strip-label"></div>
     <div class="tools">
-      <button type="button" class="toggle" id="hide-done" aria-pressed="false">Hide completed</button>
-      <button type="button" class="toggle" id="hide-skipped" aria-pressed="false">Hide skipped</button>
+      <button type="button" class="toggle" id="hide-done" aria-pressed="false">Hide completed<span class="hidden-count"></span></button>
+      <button type="button" class="toggle" id="hide-skipped" aria-pressed="false">Hide skipped<span class="hidden-count"></span></button>
       <button type="button" id="fold-all">Collapse all</button>
       <span class="spacer"></span>
       <button type="button" id="copy">Copy results</button>
       <button type="button" id="reset">Reset</button>
-      ${served ? `<span id="saved"></span><button type="button" id="finish">Done — send to ${agent}</button>` : ""}
     </div>
   </div>
 </header>
@@ -555,6 +573,21 @@ ${intro}
 </div>
 ${sections}
 </main>
+<footer class="dock${served ? "" : " static"}">
+  <span class="keys" aria-hidden="true">
+    <span><kbd>j</kbd><kbd>k</kbd> move</span>
+    <span><kbd>x</kbd> done</span>
+    <span><kbd>f</kbd> fold section</span>
+    <span><kbd>h</kbd> hide done</span>
+    <span><kbd>c</kbd> copy results</span>
+    <span><kbd>t</kbd> theme</span>
+  </span>
+  ${
+    served
+      ? `<span id="saved"></span><button type="button" id="finish" aria-keyshortcuts="Meta+Enter Control+Enter">Send to ${agent}<kbd aria-hidden="true">⌘↵</kbd></button>`
+      : ""
+  }
+</footer>
 <script>
 (async () => {
   const KEY = 'vibe-sanity:' + ${JSON.stringify(list.key ?? list.title)};
@@ -728,6 +761,13 @@ ${sections}
       li.classList.toggle('done', !!st.done);
       li.classList.toggle('skipped', !!st.skipped);
       li.classList.toggle('problem', !!st.problem);
+      // Its steps: followed ones hide with done tests.
+      li.querySelectorAll(':scope > ol.how > li').forEach((el, n) => {
+        const on = (st.steps || []).includes(n);
+        el.classList.toggle('followed', on);
+        el.classList.toggle('gone', on && hiding.done);
+        el.querySelector('.step').setAttribute('aria-pressed', String(on));
+      });
       if (st.done) done++;
       if (st.skipped) skipped++;
       if (st.problem) problems++;
@@ -766,6 +806,13 @@ ${sections}
     tally.push([open, 'to go']);
     document.getElementById('summary').innerHTML = tally
       .map(([n, what]) => '<span><b>' + n + '</b> ' + what + '</span>').join('');
+    // A filter that is on says how many tests it hides, so hidden work is never a surprise.
+    for (const kind of ['done', 'skipped']) {
+      const n = hiding[kind] ? items.filter((li) => li.classList.contains(kind) && li.classList.contains('gone')).length : 0;
+      const badge = hideButtons[kind].querySelector('.hidden-count');
+      badge.textContent = hiding[kind] ? String(n) : '';
+      badge.title = hiding[kind] ? n + ' hidden' : '';
+    }
   }
 
   for (const li of items) {
@@ -795,7 +842,15 @@ ${sections}
       box.checked = !!state[id].done;
       save(); refresh();
     };
-    box.addEventListener('change', () => mark('done', box.checked));
+    // Steps follow the test: ticking it follows them all, unticking it clears them.
+    const stepEls = [...li.querySelectorAll(':scope > ol.how > li')];
+    const allSteps = stepEls.map((_, n) => n);
+    // A test ticked before its steps were (the agent's pass, an older save) shows them all followed.
+    if (stepEls.length && (state[id] || {}).done && !(state[id] || {}).steps) state[id] = { ...state[id], steps: allSteps };
+    box.addEventListener('change', () => {
+      if (stepEls.length) state[id] = { ...state[id], steps: box.checked ? allSteps : [] };
+      mark('done', box.checked);
+    });
     skip.addEventListener('click', () => mark('skipped', !(state[id] || {}).skipped));
     problem.addEventListener('click', () => {
       const on = !(state[id] || {}).problem;
@@ -804,6 +859,18 @@ ${sections}
       if (on) { note.hidden = false; note.focus(); }
     });
     toggle.addEventListener('click', () => { note.hidden = !note.hidden; if (!note.hidden) note.focus(); });
+    // A click on a step marks it followed. The test is ticked exactly when every step is,
+    // unless it is skipped or has a problem: those stay as they are.
+    stepEls.forEach((el, n) => el.addEventListener('click', (e) => {
+      if (e.target.closest('a')) return;
+      const on = new Set((state[id] || {}).steps || []);
+      if (on.has(n)) on.delete(n); else on.add(n);
+      state[id] = { ...state[id], steps: [...on].sort((a, b) => a - b) };
+      const st = state[id];
+      const all = on.size === stepEls.length;
+      if (!st.skipped && !st.problem && all !== !!st.done) mark('done', all);
+      else { save(); refresh(); }
+    }));
     note.addEventListener('input', () => {
       state[id] = { ...state[id], note: note.value };
       toggle.classList.toggle('has-note', !!note.value);
@@ -878,6 +945,133 @@ ${sections}
     const r = await fetch(b.dataset.src, { method: 'POST' }).catch(() => null);
     b.textContent = r && r.ok ? 'Copied: paste it' : r && r.status === 501 ? 'Copy works on macOS only' : 'Copy failed';
     setTimeout(() => (b.textContent = 'copy'), 3000);
+  });
+
+  // The current test: where the keys act. j and k move it; a click or focus inside a test sets it.
+  let current = null;
+  const setCurrent = (li, scroll) => {
+    if (current === li) return;
+    if (current) current.classList.remove('current');
+    current = li;
+    if (!li) return;
+    li.classList.add('current');
+    if (scroll) { fitScrollPadding(); li.scrollIntoView({ block: 'nearest' }); }
+  };
+  // Tests on screen: not hidden by a filter and not inside a folded section or test.
+  const visible = () => items.filter((li) => li.offsetParent !== null);
+  // On screen: below the sticky header and above the dock.
+  const headerEl = document.querySelector('header');
+  const dockEl = document.querySelector('.dock');
+  const onScreen = (li) => {
+    if (li.offsetParent === null) return false;
+    const r = li.querySelector(':scope > .row').getBoundingClientRect();
+    const top = getComputedStyle(headerEl).position === 'sticky' ? headerEl.getBoundingClientRect().bottom : 0;
+    const bottom = dockEl ? dockEl.getBoundingClientRect().top : innerHeight;
+    return r.top >= top - 1 && r.bottom <= bottom + 1;
+  };
+  // Scrolling to a test keeps it clear of the sticky header and the dock, whatever their height.
+  const fitScrollPadding = () => {
+    const sticky = getComputedStyle(headerEl).position === 'sticky';
+    document.documentElement.style.scrollPaddingTop = (sticky ? headerEl.offsetHeight + 12 : 0) + 'px';
+    document.documentElement.style.scrollPaddingBottom = (dockEl ? innerHeight - dockEl.getBoundingClientRect().top + 12 : 0) + 'px';
+  };
+  fitScrollPadding();
+  addEventListener('resize', fitScrollPadding);
+  // The header grows after load (the tally, a wrapped title), so follow its size, not only the window's.
+  if (window.ResizeObserver) new ResizeObserver(fitScrollPadding).observe(headerEl);
+  const step = (dir) => {
+    const vis = visible();
+    if (!vis.length) return;
+    // Scrolled away from the current test: start from what is on screen.
+    if (!current || !onScreen(current)) {
+      const seen = vis.filter(onScreen);
+      if (seen.length) { setCurrent(dir > 0 ? seen[0] : seen[seen.length - 1], true); return; }
+    }
+    const at = current ? items.indexOf(current) : (dir > 0 ? -1 : items.length);
+    const next = dir > 0
+      ? vis.find((li) => items.indexOf(li) > at) || vis[vis.length - 1]
+      : [...vis].reverse().find((li) => items.indexOf(li) < at) || vis[0];
+    setCurrent(next, true);
+  };
+  for (const kind of ['pointerdown', 'focusin']) {
+    document.addEventListener(kind, (e) => {
+      const t = e.target.closest ? e.target : e.target.parentElement;
+      const li = t && t.closest('li[data-id]');
+      if (li) setCurrent(li);
+      // A click beside the tests lets go of the current one; the header and the dock keep it.
+      else if (kind === 'pointerdown' && t && !t.closest('header, .dock')) setCurrent(null);
+    });
+  }
+  document.addEventListener('keydown', (e) => {
+    const t = e.target;
+    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+      const f = document.getElementById('finish');
+      if (f && !f.disabled) { e.preventDefault(); f.click(); }
+      return;
+    }
+    // Typing in a note: the keys are text. Escape leaves the note.
+    if (t.matches('textarea, input:not([type=checkbox]), [contenteditable]')) {
+      if (e.key === 'Escape') t.blur();
+      return;
+    }
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    // A key acts only on a test in view. Otherwise it first takes the test on screen, and does nothing else.
+    const ready = () => {
+      if (current && onScreen(current)) return true;
+      const seen = visible().filter(onScreen);
+      if (seen.length) setCurrent(seen[0], true);
+      return false;
+    };
+    const act = (sel) => {
+      if (!ready()) return;
+      const li = current;
+      const b = li.querySelector(':scope > .row ' + sel);
+      if (b) b.click();
+      // A filter hid it: the next test after it takes over, else the one before.
+      if (li.offsetParent === null) {
+        const vis = visible();
+        const at = items.indexOf(li);
+        const next = vis.find((x) => items.indexOf(x) > at) || [...vis].reverse().find((x) => items.indexOf(x) < at);
+        setCurrent(next || null, true);
+      }
+    };
+    const keys = {
+      j: () => step(1),
+      k: () => step(-1),
+      x: () => act('input'),
+      '!': () => act('.problem-toggle'),
+      s: () => act('.skip-toggle'),
+      n: () => act('.note-toggle'),
+      e: () => { if (!ready()) return; const d = current.querySelector(':scope > .agent details'); if (d) d.open = !d.open; },
+      f: () => {
+        // The current test's section folded shut: f opens it again, so f toggles.
+        const shut = current && current.closest('section.folded');
+        if (shut) { shut.querySelector(':scope > .section-head').click(); fitScrollPadding(); current.scrollIntoView({ block: 'nearest' }); return; }
+        if (!ready()) return;
+        current.closest('section').querySelector(':scope > .section-head').click();
+      },
+      h: () => hideButtons.done.click(),
+      c: () => document.getElementById('copy').click(),
+      t: () => {
+        // Flip from what shows now. Landing back on the system's theme drops the pick, so the page follows the system again.
+        const root = document.documentElement;
+        const sysDark = matchMedia('(prefers-color-scheme: dark)').matches;
+        const dark = root.dataset.theme ? root.dataset.theme === 'dark' : sysDark;
+        const next = dark ? 'light' : 'dark';
+        const pick = (next === 'dark') === sysDark ? null : next;
+        if (pick) root.dataset.theme = pick; else delete root.dataset.theme;
+        // Served, the server keeps it for every checklist; a saved page keeps it in this browser.
+        if (SERVED) {
+          fetch('/theme', { method: 'PUT', headers: { 'content-type': 'application/json', 'x-vibe-sanity-key': SERVER_KEY }, body: JSON.stringify({ theme: pick }) }).catch(() => {});
+        } else if (pick) localStorage.setItem('vibe-sanity:theme', pick);
+        else localStorage.removeItem('vibe-sanity:theme');
+      },
+      Escape: () => setCurrent(null),
+    };
+    const fn = keys[e.key];
+    if (!fn) return;
+    e.preventDefault();
+    fn();
   });
 
   if (SERVED) {

@@ -49,15 +49,19 @@ test("title, intro, sections and notes", () => {
   assertEquals(list.sections[0].notes, ["Watch the Network tab."]);
 });
 
-test("nesting, task-box prefix and wrapped lines", () => {
+test("nested bullets are the test's steps; task-box prefix and wrapped lines", () => {
   const [subs, upload] = parseChecklist(SAMPLE).sections;
   assertEquals(subs.items.map((i) => i.text), [
     "Extract transcript",
     "Resync with translations",
     "Remove non-speech",
   ]);
-  assertEquals(subs.items[1].children.length, 2);
-  assertEquals(countItems(subs.items), 5);
+  assertEquals(subs.items[1].children.length, 0);
+  assertEquals(subs.items[1].steps, ["timings update on source", "timings update on translation"]);
+  assertEquals(countItems(subs.items), 3);
+  // Deeper bullets are steps of the same test, and a wrapped line continues its step.
+  const deep = parseChecklist("# T\n## A\n- t\n  - one\n    - two\n    still two\n- u\n").sections[0].items;
+  assertEquals(deep.map((i) => [i.text, i.steps]), [["t", ["one", "two still two"]], ["u", undefined]]);
   assertEquals(
     upload.items[0].text,
     "Upload a txt file that wraps onto a second line",
@@ -77,13 +81,18 @@ test("inline markdown is rendered and html escaped", () => {
   assertEquals(inline("[bad](javascript:alert(1))").includes("href"), false);
 });
 
-test("html has one checkbox per item and stable ids", () => {
+test("html has one checkbox per test, none per step, and stable ids", () => {
   const html = renderHtml(parseChecklist(SAMPLE));
-  assertEquals(html.match(/<label><input type="checkbox">/g)?.length, 6);
+  assertEquals(html.match(/<label><input type="checkbox">/g)?.length, 4);
   assertStringIncludes(html, 'id="hide-done" aria-pressed="false"');
   assertStringIncludes(html, 'id="hide-skipped" aria-pressed="false"');
-  assertEquals(html.match(/class="skip-toggle"/g)?.length, 6);
-  assertStringIncludes(html, 'data-id="0.1.0"');
+  assertEquals(html.match(/class="skip-toggle"/g)?.length, 4);
+  // A filter that is on is tinted and counts what it hides.
+  assertStringIncludes(html, 'Hide completed<span class="hidden-count"></span>');
+  assertStringIncludes(html, "badge.textContent = hiding[kind] ? String(n) : '';");
+  assertStringIncludes(html, "#hide-skipped { --tone: var(--skipped); }");
+  assertStringIncludes(html, 'data-id="0.1"');
+  assertEquals(html.includes('data-id="0.1.0"'), false);
   assertStringIncludes(html, "<title>PR 12 manual tests</title>");
 });
 
@@ -91,11 +100,11 @@ test("results attach to the one item they match", () => {
   const list = parseChecklist(SAMPLE);
   applyResults(list, [
     { match: "extract TRANSCRIPT", status: "pass", note: "via HTTP <ok>" },
-    { match: "on translation", status: "fail", note: "" },
+    { match: "resync", status: "fail", note: "" },
   ]);
   const html = renderHtml(list);
   assertStringIncludes(html, 'data-agent="pass"');
-  assertStringIncludes(html, "Claude: pass</span> via HTTP &lt;ok&gt;");
+  assertStringIncludes(html, "Agent: pass</span> via HTTP &lt;ok&gt;");
   assertStringIncludes(html, 'data-agent="fail"');
 });
 
@@ -104,11 +113,11 @@ test("ambiguous or missing result matches throw", () => {
   assertThrows(
     () =>
       applyResults(list, [
-        { match: "timings", status: "pass", note: "" },
+        { match: "e", status: "pass", note: "" },
         { match: "nope", status: "pass", note: "" },
       ]),
     Error,
-    '"timings" matched 2 items; "nope" matched 0 items',
+    '"e" matched 4 items; "nope" matched 0 items',
   );
 });
 
@@ -161,7 +170,6 @@ test("itemIndex gives each test the id the page stores it under", () => {
   const list = parseChecklist("# T\n## A\n- one\n  - one a\n- two\n## B\n- three\n");
   assertEquals(itemIndex(list).map((i) => [i.id, i.section, i.text, i.depth]), [
     ["0.0", "A", "one", 0],
-    ["0.0.0", "A", "one a", 1],
     ["0.1", "A", "two", 0],
     ["1.0", "B", "three", 0],
   ]);
@@ -206,8 +214,8 @@ test("renderHtml: every test has a problem button; only the served page saves to
   assertStringIncludes(file, "const SERVED = false;");
   assertEquals(file.includes('id="finish"'), false);
   assertStringIncludes(served, "const SERVED = true;");
-  assertStringIncludes(served, "Done — send to Claude");
-  assertStringIncludes(renderHtml(list, { served: true, agent: "Codex" }), "Done — send to Codex");
+  assertStringIncludes(served, "Send to Agent<kbd");
+  assertStringIncludes(renderHtml(list, { served: true, agent: "Codex" }), "Send to Codex<kbd");
 });
 
 test("renderHtml: a note box marked hidden stays hidden, whatever display it has", () => {
@@ -231,7 +239,7 @@ test("needs_human and blocked are statuses with their own badges, starting untic
   ]);
   const html = renderHtml(list);
   assertStringIncludes(html, '<span class="badge">Needs a person</span>');
-  assertStringIncludes(html, '<div class="agent agent-blocked"><span class="badge">Claude: blocked</span>');
+  assertStringIncludes(html, '<div class="agent agent-blocked"><span class="badge">Agent: blocked</span>');
   assertEquals(summarize(list, {}).counts, { done: 0, problem: 0, skipped: 0, open: 2 });
 });
 
@@ -281,6 +289,23 @@ test("a test with steps under it gets a fold button; one without does not", () =
   const html = renderHtml(parseChecklist(SAMPLE));
   assertEquals(html.match(/class="fold"/g)?.length, 1);
   assertStringIncludes(html, '<span class="steps">2 steps</span>');
+  assertStringIncludes(renderHtml(parseChecklist("# T\n## A\n- t\n  - one\n")), '<span class="steps">1 step</span>');
+});
+
+test("steps are numbered lines that can be marked followed, in step with the test's tick", () => {
+  const html = renderHtml(parseChecklist(SAMPLE));
+  assertStringIncludes(html, '<ol class="how"><li><button type="button" class="step" aria-pressed="false" aria-label="Step 1 followed">1</button><span>timings update on source</span></li>');
+  // The test is ticked exactly when every step is; ticking or unticking the test sets every step.
+  assertStringIncludes(html, "if (!st.skipped && !st.problem && all !== !!st.done) mark('done', all);");
+  assertStringIncludes(html, "steps: box.checked ? allSteps : []");
+  // Hiding done tests hides followed steps too.
+  assertStringIncludes(html, "el.classList.toggle('gone', on && hiding.done);");
+  assertStringIncludes(html, "ol.how li.gone { display: none; }");
+  assertStringIncludes(html, "li.folded > ol.how { display: none; }");
+  // The followed steps are saved with the test's state.
+  assertEquals(parsePageState({ "0.1": { steps: [0, 1] } }), { "0.1": { steps: [0, 1] } });
+  assertEquals(parsePageState({ "0.1": { steps: ["0"] } }), null);
+  assertEquals(parsePageState({ "0.1": { steps: [-1] } }), null);
 });
 
 test("the results name the agent that ran the tests", () => {
@@ -306,7 +331,7 @@ test("renderHtml served: a heartbeat, the stopped and stopping banners, and unsa
   const served = renderHtml(list, { served: true });
   assertStringIncludes(served, "fetch('/ping')");
   assertStringIncludes(served, "20000");
-  assertStringIncludes(served, "The server has stopped. Your ticks and notes are kept in this browser. Ask Claude to serve this checklist again, then reload this page to save them.");
+  assertStringIncludes(served, "The server has stopped. Your ticks and notes are kept in this browser. Ask Agent to serve this checklist again, then reload this page to save them.");
   assertStringIncludes(served, "The server stops at ' + ");
   assertStringIncludes(served, "' unless something changes on this page.");
   assertStringIncludes(served, "KEY + ':unsaved'");
@@ -333,8 +358,9 @@ test("parseResults accepts after_release", () => {
 test("renderHtml: markdown items keep positional ids, and the copied summary indents by depth, not by id", () => {
   const html = renderHtml(parseChecklist("# T\n## A\n- a\n  - a1\n- b\n"));
   assertStringIncludes(html, 'data-id="0.0" data-depth="0"');
-  assertStringIncludes(html, 'data-id="0.0.0" data-depth="1"');
   assertStringIncludes(html, 'data-id="0.1" data-depth="0"');
+  const nested = renderHtml({ title: "T", intro: [], sections: [{ heading: "A", notes: [], items: [{ text: "a", children: [{ text: "a1", children: [] }] }] }] });
+  assertStringIncludes(nested, 'data-id="0.0.0" data-depth="1"');
   assertStringIncludes(html, "const depth = Number(li.dataset.depth);");
   const listed = itemIndex({ title: "T", intro: [], sections: [{ heading: "A", notes: [], items: [{ id: "x", text: "x", children: [] }] }] });
   assertEquals(listed[0].id, "x");
@@ -352,4 +378,20 @@ test("renderHtml: a section's count leaves out unticked after-release checks, as
   const served = renderHtml(parseChecklist("# T\n## A\n- a\n"), { served: true });
   assertStringIncludes(served, "const LATER = OPEN + '[data-agent=\"after_release\"]';");
   assertStringIncludes(served, "const all = s.querySelectorAll('li[data-id]').length - s.querySelectorAll(LATER).length;");
+});
+
+test("renderHtml: the meta line sits above the title, escaped; none without one", () => {
+  const list = { ...parseChecklist("# Lock toggle\n## A\n- a\n"), meta: ["vibe-sanity", "PR 12", "<b>"] };
+  assertStringIncludes(renderHtml(list), '<p class="meta">vibe-sanity<span aria-hidden="true"> / </span>PR 12<span aria-hidden="true"> / </span>&lt;b&gt;</p>');
+  assertEquals(renderHtml(parseChecklist("# T\n## A\n- a\n")).includes('class="meta"'), false);
+});
+
+test("a saved page's dock is marked static and hides where its key hints do; key hints keep their space", () => {
+  const list = parseChecklist("# T\n## A\n- a\n");
+  assertStringIncludes(renderHtml(list), '<footer class="dock static">');
+  assertStringIncludes(renderHtml(list, { served: true }), '<footer class="dock">');
+  assertStringIncludes(renderHtml(list), "@media (max-width: 600px), (hover: none) { .dock.static { display: none; } }");
+  // Hidden, not absent, off the current test: a first click doesn't move the buttons under the pointer.
+  assert.match(renderHtml(list), /\.actions button\[data-key\]::after \{[^}]*visibility: hidden;/);
+  assertStringIncludes(renderHtml(list), "li.current > .row .actions button[data-key]::after { visibility: visible; }");
 });
