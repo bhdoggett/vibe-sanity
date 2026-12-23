@@ -21,8 +21,9 @@
   --sans: system-ui, -apple-system, "Segoe UI", sans-serif;
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
+/* Dark follows the system unless the t key picked a theme (data-theme on <html>). */
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme="light"]) {
     --paper: #12151c;
     --surface: #1a1e27;
     --ink: #e6e8ee;
@@ -42,6 +43,27 @@
     --shadow: 0 12px 40px rgb(0 0 0 / 45%);
   }
 }
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --paper: #12151c;
+  --surface: #1a1e27;
+  --ink: #e6e8ee;
+  --muted: #8c93a3;
+  --faint: #6b7283;
+  --line: #262b36;
+  --hair: #1e222c;
+  --soft: #222734;
+  --done: #5be3a8;
+  --problem: #ff8a7a;
+  --skipped: #e8c26a;
+  --covered: #9db8ff;
+  --agent: #b4a6ff;
+  --open: #2a3040;
+  --ring: #3a4256;
+  --on-accent: #12151c;
+  --shadow: 0 12px 40px rgb(0 0 0 / 45%);
+}
+:root[data-theme="light"] { color-scheme: light; }
 
 * { box-sizing: border-box; }
 html { scroll-padding: 150px 0 96px; }

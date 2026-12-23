@@ -518,6 +518,10 @@ ${renderItems(s.items, String(i), ctx)}
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${escapeHtml(list.repo ? `${list.title} · ${list.repo}` : list.title)}</title>
+<script>
+// A theme picked with the t key holds for every checklist; without one the page follows the system.
+try { const t = localStorage.getItem('vibe-sanity:theme'); if (t) document.documentElement.dataset.theme = t; } catch {}
+</script>
 <style>
 ${PAGE_CSS}
 </style>
@@ -561,6 +565,7 @@ ${sections}
     <span><kbd>f</kbd> fold section</span>
     <span><kbd>h</kbd> hide done</span>
     <span><kbd>c</kbd> copy results</span>
+    <span><kbd>t</kbd> theme</span>
   </span>
   ${
     served
@@ -998,6 +1003,15 @@ ${sections}
       },
       h: () => hideButtons.done.click(),
       c: () => document.getElementById('copy').click(),
+      t: () => {
+        // Flip from what shows now. Landing back on the system's theme drops the pick, so the page follows the system again.
+        const root = document.documentElement;
+        const sysDark = matchMedia('(prefers-color-scheme: dark)').matches;
+        const dark = root.dataset.theme ? root.dataset.theme === 'dark' : sysDark;
+        const next = dark ? 'light' : 'dark';
+        if ((next === 'dark') === sysDark) { delete root.dataset.theme; localStorage.removeItem('vibe-sanity:theme'); }
+        else { root.dataset.theme = next; localStorage.setItem('vibe-sanity:theme', next); }
+      },
       Escape: () => setCurrent(null),
     };
     const fn = keys[e.key];
