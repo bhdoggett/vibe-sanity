@@ -288,10 +288,15 @@ test("a test with steps under it gets a fold button; one without does not", () =
   assertStringIncludes(renderHtml(parseChecklist("# T\n## A\n- t\n  - one\n")), '<span class="steps">1 step</span>');
 });
 
-test("steps are numbered lines that can be marked followed; following them all ticks the test", () => {
+test("steps are numbered lines that can be marked followed, in step with the test's tick", () => {
   const html = renderHtml(parseChecklist(SAMPLE));
   assertStringIncludes(html, '<ol class="how"><li><button type="button" class="step" aria-pressed="false" aria-label="Step 1 followed">1</button><span>timings update on source</span></li>');
-  assertStringIncludes(html, "if (on.size === stepEls.length && !st.done && !st.skipped && !st.problem) mark('done', true);");
+  // The test is ticked exactly when every step is; ticking or unticking the test sets every step.
+  assertStringIncludes(html, "if (!st.skipped && !st.problem && all !== !!st.done) mark('done', all);");
+  assertStringIncludes(html, "steps: box.checked ? allSteps : []");
+  // Hiding done tests hides followed steps too.
+  assertStringIncludes(html, "el.classList.toggle('gone', on && hiding.done);");
+  assertStringIncludes(html, "ol.how li.gone { display: none; }");
   assertStringIncludes(html, "li.folded > ol.how { display: none; }");
   // The followed steps are saved with the test's state.
   assertEquals(parsePageState({ "0.1": { steps: [0, 1] } }), { "0.1": { steps: [0, 1] } });

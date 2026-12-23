@@ -757,6 +757,13 @@ ${sections}
       li.classList.toggle('done', !!st.done);
       li.classList.toggle('skipped', !!st.skipped);
       li.classList.toggle('problem', !!st.problem);
+      // Its steps: followed ones hide with done tests.
+      li.querySelectorAll(':scope > ol.how > li').forEach((el, n) => {
+        const on = (st.steps || []).includes(n);
+        el.classList.toggle('followed', on);
+        el.classList.toggle('gone', on && hiding.done);
+        el.querySelector('.step').setAttribute('aria-pressed', String(on));
+      });
       if (st.done) done++;
       if (st.skipped) skipped++;
       if (st.problem) problems++;
@@ -824,7 +831,15 @@ ${sections}
       box.checked = !!state[id].done;
       save(); refresh();
     };
-    box.addEventListener('change', () => mark('done', box.checked));
+    // Steps follow the test: ticking it follows them all, unticking it clears them.
+    const stepEls = [...li.querySelectorAll(':scope > ol.how > li')];
+    const allSteps = stepEls.map((_, n) => n);
+    // A test ticked before its steps were (the agent's pass, an older save) shows them all followed.
+    if (stepEls.length && (state[id] || {}).done && !(state[id] || {}).steps) state[id] = { ...state[id], steps: allSteps };
+    box.addEventListener('change', () => {
+      if (stepEls.length) state[id] = { ...state[id], steps: box.checked ? allSteps : [] };
+      mark('done', box.checked);
+    });
     skip.addEventListener('click', () => mark('skipped', !(state[id] || {}).skipped));
     problem.addEventListener('click', () => {
       const on = !(state[id] || {}).problem;
@@ -833,27 +848,18 @@ ${sections}
       if (on) { note.hidden = false; note.focus(); }
     });
     toggle.addEventListener('click', () => { note.hidden = !note.hidden; if (!note.hidden) note.focus(); });
-    // Steps: a click on one marks it followed. Following the last one ticks the test,
-    // unless it is already settled; un-following one leaves the test as it is.
-    const stepEls = [...li.querySelectorAll(':scope > ol.how > li')];
-    const showSteps = () => {
-      const on = (state[id] || {}).steps || [];
-      stepEls.forEach((el, n) => {
-        el.classList.toggle('followed', on.includes(n));
-        el.querySelector('.step').setAttribute('aria-pressed', String(on.includes(n)));
-      });
-    };
+    // A click on a step marks it followed. The test is ticked exactly when every step is,
+    // unless it is skipped or has a problem: those stay as they are.
     stepEls.forEach((el, n) => el.addEventListener('click', (e) => {
       if (e.target.closest('a')) return;
       const on = new Set((state[id] || {}).steps || []);
       if (on.has(n)) on.delete(n); else on.add(n);
       state[id] = { ...state[id], steps: [...on].sort((a, b) => a - b) };
-      showSteps();
       const st = state[id];
-      if (on.size === stepEls.length && !st.done && !st.skipped && !st.problem) mark('done', true);
-      else save();
+      const all = on.size === stepEls.length;
+      if (!st.skipped && !st.problem && all !== !!st.done) mark('done', all);
+      else { save(); refresh(); }
     }));
-    showSteps();
     note.addEventListener('input', () => {
       state[id] = { ...state[id], note: note.value };
       toggle.classList.toggle('has-note', !!note.value);

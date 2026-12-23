@@ -263,6 +263,8 @@ ol.how .step {
 }
 ol.how li:hover .step { border-color: var(--muted); color: var(--muted); }
 ol.how li.followed { color: var(--faint); }
+/* Hidden with done tests. */
+ol.how li.gone { display: none; }
 ol.how li.followed .step { border-color: var(--done); background: var(--done); color: var(--on-accent); }
 
 /* A round box: empty, a tick, a bang for a problem, a dash for skipped. */
