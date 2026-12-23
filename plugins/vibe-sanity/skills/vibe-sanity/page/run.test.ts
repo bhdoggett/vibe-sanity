@@ -246,7 +246,7 @@ test("a run's steps are instructions under the check, not checkboxes or progress
   const list = runToChecklist(run, "/run", C1);
   assert.deepEqual(list.sections[0].items[0].children, []);
   const html = renderHtml(list);
-  assert.match(html, /<ol class="how"><li>Open e2e_1<\/li><li>Turn <strong>Lock<\/strong> off<\/li><\/ol>/);
+  assert.match(html, /<ol class="how"><li><button type="button" class="step"[^>]*>1<\/button><span>Open e2e_1<\/span><\/li><li><button type="button" class="step"[^>]*>2<\/button><span>Turn <strong>Lock<\/strong> off<\/span><\/li><\/ol>/);
   assert.equal((html.match(/<li data-id=/g) ?? []).length, 1, "one checkbox: the check itself");
   assert.equal((html.match(/type="checkbox"/g) ?? []).length, 1);
 });

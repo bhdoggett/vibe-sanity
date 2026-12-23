@@ -229,7 +229,7 @@ li.current::before {
   background: var(--covered);
 }
 li.current > ul { padding-bottom: 6px; }
-li.folded > ul { display: none; }
+li.folded > ul, li.folded > ol.how { display: none; }
 
 .row { display: flex; align-items: flex-start; gap: 6px; padding: 10px 10px 10px 4px; }
 .fold {
@@ -245,9 +245,25 @@ li.folded > ul { display: none; }
 label { display: flex; gap: 12px; align-items: flex-start; flex: 1; cursor: pointer; min-width: 0; }
 label span { padding-top: 1px; overflow-wrap: anywhere; }
 .steps { color: var(--faint); font-size: 13px; margin-left: 8px; white-space: nowrap; }
-/* A run's steps: how to do the check, not checks of their own. */
-ol.how { margin: -4px 0 10px 58px; padding-left: 18px; font-size: 13px; color: var(--muted); }
-ol.how li { margin: 2px 0; }
+/* Steps: how to do the check, not checks of their own. A step's number marks it followed. */
+ol.how { list-style: none; margin: -2px 0 10px 54px; padding: 0; font-size: 13px; color: var(--muted); }
+ol.how li { display: flex; gap: 10px; align-items: baseline; padding: 3px 0; cursor: pointer; }
+ol.how .step {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  background: none;
+  color: var(--faint);
+  font: 500 11px/18px var(--mono);
+  text-align: center;
+  cursor: pointer;
+}
+ol.how li:hover .step { border-color: var(--muted); color: var(--muted); }
+ol.how li.followed { color: var(--faint); }
+ol.how li.followed .step { border-color: var(--done); background: var(--done); color: var(--on-accent); }
 
 /* A round box: empty, a tick, a bang for a problem, a dash for skipped. */
 input[type=checkbox] {

@@ -64,7 +64,7 @@ export interface RunItem {
   id: string;
   /** What to do and what you should see. Inline markdown. */
   text: string;
-  /** Steps under the item, shown as nested checkboxes. */
+  /** Steps under the item, shown as numbered lines; following them all ticks the item. */
   steps?: string[];
   origin: ItemOrigin;
   risk?: "high" | "medium" | "low";

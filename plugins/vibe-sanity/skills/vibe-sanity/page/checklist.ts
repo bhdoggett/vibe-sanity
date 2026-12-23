@@ -9,7 +9,7 @@
  *   Any paragraph               intro text, shown under the title
  *   ## Section                  a group of tests
  *   - Test step                 a checkbox
- *     - Detail                  a nested checkbox under the one above
+ *     - Detail                  a numbered step of the test above
  *   Plain line in a section     a note shown above the section's tests
  *
  * `- [ ]` and `- [x]` prefixes are accepted and the box state ignored. Inline
@@ -61,8 +61,9 @@ export interface Item {
   /**
    * How to do the check, shown as a numbered list under it: no checkboxes
    * and no blocks in the progress bar, since the check's one status covers
-   * them. A run's steps come here; a markdown checklist's nested bullets are
-   * children, each its own checkbox.
+   * them. A step's number can be marked as followed; with every step
+   * followed, the check ticks itself. A run's steps and a markdown
+   * checklist's nested bullets both come here.
    */
   steps?: string[];
   agent?: AgentResult;
@@ -106,9 +107,9 @@ export function parseChecklist(markdown: string): Checklist {
   const list: Checklist = { title: "Test checklist", intro: [], sections: [] };
   let section: Section | undefined;
   let titleSeen = false;
-  // Each entry is the item at one indent depth, so a deeper bullet nests
-  // under the nearest shallower one.
-  let stack: { indent: number; item: Item }[] = [];
+  // The test the last bullet belongs to. A bullet indented under it is one
+  // of its steps, however deep; the next bullet at its depth or less is a new test.
+  let test: { indent: number; item: Item } | undefined;
 
   for (const raw of markdown.split("\n")) {
     const line = raw.replace(/\s+$/, "");
@@ -125,7 +126,7 @@ export function parseChecklist(markdown: string): Checklist {
     if (h2) {
       section = { heading: h2[1].trim(), notes: [], items: [] };
       list.sections.push(section);
-      stack = [];
+      test = undefined;
       continue;
     }
     const bullet = line.match(BULLET);
@@ -135,22 +136,23 @@ export function parseChecklist(markdown: string): Checklist {
         list.sections.push(section);
       }
       const indent = bullet[1].replace(/\t/g, "  ").length;
-      const item: Item = { text: bullet[2].trim(), children: [] };
-      while (stack.length && stack[stack.length - 1].indent >= indent) {
-        stack.pop();
+      if (test && indent > test.indent) {
+        (test.item.steps ??= []).push(bullet[2].trim());
+        continue;
       }
-      const parent = stack[stack.length - 1];
-      (parent ? parent.item.children : section.items).push(item);
-      stack.push({ indent, item });
+      const item: Item = { text: bullet[2].trim(), children: [] };
+      section.items.push(item);
+      test = { indent, item };
       continue;
     }
-    // A plain line indented under a bullet continues that bullet's text.
-    const last = stack[stack.length - 1];
-    if (last && /^\s+/.test(line)) {
-      last.item.text += ` ${line.trim()}`;
+    // A plain line indented under a bullet continues that bullet's text: the last step's, else the test's.
+    if (test && /^\s+/.test(line)) {
+      const steps = test.item.steps;
+      if (steps?.length) steps[steps.length - 1] += ` ${line.trim()}`;
+      else test.item.text += ` ${line.trim()}`;
       continue;
     }
-    stack = [];
+    test = undefined;
     (section ? section.notes : list.intro).push(line.trim());
   }
   return list;
@@ -199,16 +201,18 @@ export function itemIndex(list: Checklist): IndexedItem[] {
 }
 
 /** What the page saves per test id. */
-export type PageState = Record<string, { done?: boolean; skipped?: boolean; problem?: boolean; note?: string; seeded?: boolean }>;
+/** steps: the indexes of the steps marked as followed. */
+export type PageState = Record<string, { done?: boolean; skipped?: boolean; problem?: boolean; note?: string; seeded?: boolean; steps?: number[] }>;
 
 /** The page's saved state, or null when it is not one. */
 export function parsePageState(raw: unknown): PageState | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   for (const v of Object.values(raw)) {
     if (!v || typeof v !== "object") return null;
-    const { done, skipped, problem, note, seeded } = v as Record<string, unknown>;
+    const { done, skipped, problem, note, seeded, steps } = v as Record<string, unknown>;
     if ([done, skipped, problem, seeded].some((b) => b !== undefined && typeof b !== "boolean")) return null;
     if (note !== undefined && typeof note !== "string") return null;
+    if (steps !== undefined && !(Array.isArray(steps) && steps.every((n) => Number.isInteger(n) && n >= 0))) return null;
   }
   return raw as PageState;
 }
@@ -435,11 +439,12 @@ function renderItems(items: Item[], prefix: string, ctx: RenderContext, depth = 
       a?.video ? `data-agent-video="${escapeHtml(a.video)}"` : "",
     ].filter(Boolean).join(" ");
     // A test with steps under it folds them away.
-    const fold = item.children.length
+    const stepCount = countItems(item.children) + (item.steps?.length ?? 0);
+    const fold = stepCount
       ? `<button type="button" class="fold" aria-expanded="true" aria-label="Show or hide steps"><i class="chev"></i></button>`
       : `<span class="fold-spacer"></span>`;
-    const steps = item.children.length
-      ? `<span class="steps">${countItems(item.children)} steps</span>`
+    const steps = stepCount
+      ? `<span class="steps">${stepCount} ${stepCount === 1 ? "step" : "steps"}</span>`
       : "";
     return `<li ${data}>
   <div class="row">
@@ -452,7 +457,13 @@ function renderItems(items: Item[], prefix: string, ctx: RenderContext, depth = 
     </div>
   </div>
   ${a ? renderAgent(a, ctx) : ""}
-  ${item.steps?.length ? `<ol class="how">${item.steps.map((s) => `<li>${inline(s)}</li>`).join("")}</ol>` : ""}
+  ${
+    item.steps?.length
+      ? `<ol class="how">${item.steps
+        .map((s, n) => `<li><button type="button" class="step" aria-pressed="false" aria-label="Step ${n + 1} followed">${n + 1}</button><span>${inline(s)}</span></li>`)
+        .join("")}</ol>`
+      : ""
+  }
   <textarea class="note" placeholder="What you saw: ids, steps, anything odd" hidden></textarea>
   ${renderItems(item.children, id, ctx, depth + 1)}
 </li>`;
@@ -822,6 +833,27 @@ ${sections}
       if (on) { note.hidden = false; note.focus(); }
     });
     toggle.addEventListener('click', () => { note.hidden = !note.hidden; if (!note.hidden) note.focus(); });
+    // Steps: a click on one marks it followed. Following the last one ticks the test,
+    // unless it is already settled; un-following one leaves the test as it is.
+    const stepEls = [...li.querySelectorAll(':scope > ol.how > li')];
+    const showSteps = () => {
+      const on = (state[id] || {}).steps || [];
+      stepEls.forEach((el, n) => {
+        el.classList.toggle('followed', on.includes(n));
+        el.querySelector('.step').setAttribute('aria-pressed', String(on.includes(n)));
+      });
+    };
+    stepEls.forEach((el, n) => el.addEventListener('click', (e) => {
+      if (e.target.closest('a')) return;
+      const on = new Set((state[id] || {}).steps || []);
+      if (on.has(n)) on.delete(n); else on.add(n);
+      state[id] = { ...state[id], steps: [...on].sort((a, b) => a - b) };
+      showSteps();
+      const st = state[id];
+      if (on.size === stepEls.length && !st.done && !st.skipped && !st.problem) mark('done', true);
+      else save();
+    }));
+    showSteps();
     note.addEventListener('input', () => {
       state[id] = { ...state[id], note: note.value };
       toggle.classList.toggle('has-note', !!note.value);
