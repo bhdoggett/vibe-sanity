@@ -341,3 +341,269 @@ test("serve's Done does not save a run edited invalid after it was loaded, and s
   assert.match(err, /Note: run not saved to history: .*run\.json is not valid \(1 problem\):\n\s+- item lock-route: pass needs evidence/);
   assert.ok(!existsSync(join(data, "repos")) || readdirSync(join(data, "repos")).every((id) => !existsSync(join(data, "repos", id, "runs"))));
 });
+
+// ---- serve reads the current run.json ----
+
+/** Starts `serve` on a run in a child process; resolves once it prints its URL. */
+async function startServe(repo: string, dir: string, ...extra: string[]) {
+  const data = mkdtempSync(join(tmpdir(), "vs-data-"));
+  const child = spawn(process.execPath, [CLI, "serve", dir, "--no-open", ...extra], {
+    cwd: repo,
+    env: { ...process.env, VIBE_SANITY_DATA: data },
+  });
+  const io = { out: "", err: "" };
+  child.stdout.on("data", (d) => (io.out += d));
+  child.stderr.on("data", (d) => (io.err += d));
+  const exited = new Promise<number | null>((r) => child.on("exit", (code) => r(code)));
+  const url = await new Promise<string>((resolve, reject) => {
+    const t = setInterval(() => {
+      const m = io.out.match(/at (http:\/\/127\.0\.0\.1:\d+\/)/);
+      if (m) {
+        clearInterval(t);
+        resolve(m[1]);
+      }
+    }, 20);
+    child.on("exit", () => {
+      clearInterval(t);
+      reject(new Error(`serve exited: ${io.err}`));
+    });
+  });
+  const origin = url.replace(/\/$/, "");
+  const put = (state: unknown) =>
+    fetch(new URL("state", url), { method: "PUT", headers: { origin, "content-type": "application/json" }, body: JSON.stringify(state) });
+  const finish = () => fetch(new URL("finish", url), { method: "POST", headers: { origin } });
+  const stop = () => {
+    if (child.exitCode === null) child.kill();
+  };
+  return { child, io, url, exited, put, finish, stop };
+}
+
+test("serve writes each report from the current run.json, and the page shows items added while serving", async () => {
+  const { repo, dir } = setup();
+  const s = await startServe(repo, dir, "--port", "0");
+  try {
+    // Verify round 2, while the page is open: an item added, a status set.
+    const run = readRun(dir);
+    run.sections[0].items[2].status = "skip";
+    run.sections[0].items[2].note = "not this round";
+    run.sections[0].items.push({ id: "late", text: "Late item added in round 2", origin: "found-while-verifying", status: "needs_human", note: "needs eyes", evidence: [] });
+    writeFileSync(join(dir, "run.json"), JSON.stringify(run, null, 2));
+
+    assert.equal((await s.put({})).status, 204);
+    const report = readFileSync(join(dir, "report.md"), "utf8");
+    assert.match(report, /Late item added in round 2/);
+    assert.match(report, /\*\*0 failed · 3 need a person · 0 passed · 1 skipped\*\*/);
+
+    const page = await (await fetch(s.url)).text();
+    assert.match(page, /Late item added in round 2/);
+
+    assert.equal((await s.finish()).status, 204);
+    assert.equal(await s.exited, 0, s.io.err);
+  } finally {
+    s.stop();
+  }
+  assert.match(s.io.out, /Done: 0 failed, 3 need a person, 0 passed, 1 skipped\. Report:/);
+  assert.match(readFileSync(join(dir, "report.md"), "utf8"), /Late item added in round 2/);
+});
+
+test("serve keeps the last valid run while run.json is mid-edit, and says so once", async () => {
+  const { repo, dir } = setup();
+  const s = await startServe(repo, dir, "--port", "0");
+  try {
+    writeFileSync(join(dir, "run.json"), "{ half written");
+    assert.equal((await s.put({ "0.0": { done: true } })).status, 204);
+    assert.equal((await s.put({ "0.0": { done: true, note: "ok" } })).status, 204);
+    const report = readFileSync(join(dir, "report.md"), "utf8");
+    assert.match(report, /\*\*0 failed · 2 need a person · 1 passed · 0 skipped\*\*/);
+    assert.match(report, /Lock route returns 200/);
+    // The page still loads, from the last valid run.
+    assert.match(await (await fetch(s.url)).text(), /Lock route returns 200/);
+    assert.equal((await s.finish()).status, 204);
+    assert.equal(await s.exited, 0, s.io.err);
+  } finally {
+    s.stop();
+  }
+  const notes = s.io.err.match(/Note: run\.json is not valid right now; the report uses the last valid version: [^\n]+/g) ?? [];
+  assert.equal(notes.length, 1, s.io.err);
+  assert.match(notes[0], /is not valid JSON/);
+  assert.match(s.io.out, /Done: 0 failed, 2 need a person, 1 passed, 0 skipped\./);
+});
+
+test("serveSummary counts carried checks as passed and names them", async () => {
+  const { serveSummary } = await import("./commands.ts");
+  const counts = { failed: 1, needs_person: 2, passed: 3, skipped: 0, carried: 4, not_covered: 0, total: 10, person_checked: 0 };
+  assert.equal(serveSummary("done", counts, "/r/report.md"), "Done: 1 failed, 2 need a person, 7 passed (4 carried over), 0 skipped. Report: /r/report.md");
+  const { carried: _, ...plain } = counts;
+  assert.equal(serveSummary("timeout", plain, "/r/report.md"), "Timed out: 1 failed, 2 need a person, 3 passed, 0 skipped. Report: /r/report.md");
+  assert.equal(
+    serveSummary("done", { ...plain, after_release: 2 }, "/r/report.md"),
+    "Done: 1 failed, 2 need a person, 3 passed, 0 skipped · 2 after release. Report: /r/report.md",
+  );
+});
+
+test("set takes after_release with a note, and refuses it without one", () => {
+  const { repo, dir } = setup();
+  const bare = cli(repo, {}, "set", dir, "unit-tests", "after_release");
+  assert.equal(bare.code, 1);
+  assert.match(bare.err, /after_release needs a note saying why/);
+  const r = cli(repo, {}, "set", dir, "unit-tests", "after_release", "--note", "reads the live latest.json");
+  assert.equal(r.code, 0, r.err);
+  assert.equal(readRun(dir).sections[0].items[2].status, "after_release");
+});
+
+// ---- one server per run ----
+
+test("serve writes serving.json; a second serve of the run says Already serving and exits 0", async () => {
+  const { repo, dir } = setup();
+  const s = await startServe(repo, dir, "--port", "0");
+  try {
+    const info = JSON.parse(readFileSync(join(dir, "serving.json"), "utf8"));
+    assert.deepEqual(Object.keys(info).sort(), ["pid", "started_at", "url"]);
+    assert.equal(info.pid, s.child.pid);
+    assert.equal(info.url, s.url);
+    const second = cli(repo, {}, "serve", dir, "--no-open", "--port", "0");
+    assert.equal(second.code, 0, second.err);
+    assert.equal(second.out.trim(), `Already serving Lock toggle at ${s.url}`);
+    assert.equal((await s.finish()).status, 204);
+    assert.equal(await s.exited, 0, s.io.err);
+  } finally {
+    s.stop();
+  }
+  assert.ok(!existsSync(join(dir, "serving.json")), "removed when serve ends");
+});
+
+test("a stale serving.json is ignored, and SIGTERM removes it", async () => {
+  const { repo, dir } = setup();
+  // This process is alive, but nothing answers at that URL.
+  writeFileSync(join(dir, "serving.json"), JSON.stringify({ pid: process.pid, url: "http://127.0.0.1:1/", started_at: "2026-01-01T00:00:00.000Z" }));
+  const s = await startServe(repo, dir, "--port", "0");
+  try {
+    assert.equal(JSON.parse(readFileSync(join(dir, "serving.json"), "utf8")).pid, s.child.pid);
+    s.child.kill("SIGTERM");
+    await s.exited;
+  } finally {
+    s.stop();
+  }
+  assert.ok(!existsSync(join(dir, "serving.json")), "removed on SIGTERM");
+});
+
+test("render of a markdown checklist keys the page by the file's absolute path", () => {
+  const folder = mkdtempSync(join(tmpdir(), "vs-md-"));
+  writeFileSync(join(folder, "list.md"), "# Same title\n\n## One\n- a test\n");
+  const r = cli(folder, {}, "render", "list.md", "--no-open");
+  assert.equal(r.code, 0, r.err);
+  const html = readFileSync(join(folder, "list.html"), "utf8");
+  const key = html.match(/const KEY = 'vibe-sanity:' \+ "([^"]*)";/)![1];
+  assert.ok([join(realpathSync(folder), "list.md"), join(folder, "list.md")].includes(key), key);
+});
+
+test("report and render name the repo: the folder name when there is no origin", () => {
+  const { repo, dir } = setup();
+  const name = repo.split("/").pop()!;
+  const r = cli(repo, {}, "report", dir);
+  assert.equal(r.code, 0, r.err);
+  assert.ok(readFileSync(join(dir, "report.md"), "utf8").includes(`(branch \`feature/lock\`) in ${name}.`));
+  assert.equal(cli(repo, {}, "render", dir, "--no-open").code, 0);
+  const html = readFileSync(join(dir, "page.html"), "utf8");
+  assert.ok(html.includes(`<title>Lock toggle · ${name}</title>`));
+  assert.match(html, new RegExp(`<p class="meta">${name} · branch feature/lock · [0-9a-f]{7} · \\d{4}-\\d{2}-\\d{2}</p>`));
+});
+
+test("serve migrates positional page-state.json to item ids, and ticks follow their item", async () => {
+  const { repo, dir } = setup();
+  writeFileSync(join(dir, "page-state.json"), JSON.stringify({ "0.1": { done: true, note: "toggle ok" } }));
+  const s = await startServe(repo, dir, "--port", "0");
+  try {
+    // Written back on the first save, which serve makes on start.
+    assert.deepEqual(JSON.parse(readFileSync(join(dir, "page-state.json"), "utf8")), { "lock-toggle": { done: true, note: "toggle ok" } });
+    assert.deepEqual(await (await fetch(new URL("state", s.url))).json(), { "lock-toggle": { done: true, note: "toggle ok" } });
+    // An item inserted before it: the tick stays on lock-toggle.
+    const run = readRun(dir);
+    run.sections[0].items.unshift({ id: "first", text: "A new first check", origin: "found-while-verifying", evidence: [] });
+    writeFileSync(join(dir, "run.json"), JSON.stringify(run, null, 2));
+    assert.equal((await s.put({ "lock-toggle": { done: true, note: "toggle ok" } })).status, 204);
+    assert.match(readFileSync(join(dir, "report.md"), "utf8"), /### Passed \(1\)\n\n- Lock toggle turns off/);
+    assert.equal((await s.finish()).status, 204);
+    assert.equal(await s.exited, 0, s.io.err);
+  } finally {
+    s.stop();
+  }
+  assert.match(s.io.out, /Done: 0 failed, 3 need a person, 1 passed, 0 skipped\./);
+});
+
+// ---- review fixes: one server per run, server identity ----
+
+test("two serves of the same run started together: one serves, the other says Already serving", async () => {
+  const { repo, dir } = setup();
+  const data = mkdtempSync(join(tmpdir(), "vs-data-"));
+  const start = () => {
+    const child = spawn(process.execPath, [CLI, "serve", dir, "--no-open"], { cwd: repo, env: { ...process.env, VIBE_SANITY_DATA: data } });
+    const io = { out: "", err: "" };
+    child.stdout.on("data", (d) => (io.out += d));
+    child.stderr.on("data", (d) => (io.err += d));
+    const exited = new Promise<number | null>((r) => child.on("exit", (code) => r(code)));
+    return { child, io, exited };
+  };
+  const a = start();
+  const b = start();
+  try {
+    // The loser exits by itself; the winner keeps serving.
+    const first = await Promise.race([
+      a.exited.then(() => a),
+      b.exited.then(() => b),
+      new Promise<never>((_, fail) => setTimeout(() => fail(new Error(`both still serving: ${a.io.out} | ${b.io.out}`)), 20_000)),
+    ]);
+    const winner = first === a ? b : a;
+    assert.equal(await first.exited, 0, first.io.err);
+    const url = first.io.out.match(/^Already serving Lock toggle at (http:\/\/127\.0\.0\.1:\d+\/)$/m)?.[1];
+    assert.ok(url, `loser said: ${first.io.out} ${first.io.err}`);
+    assert.equal(winner.child.exitCode, null);
+    assert.equal(JSON.parse(readFileSync(join(dir, "serving.json"), "utf8")).pid, winner.child.pid);
+    assert.equal(JSON.parse(readFileSync(join(dir, "serving.json"), "utf8")).url, url);
+    assert.equal((await fetch(new URL("ping", url))).status, 200);
+  } finally {
+    a.child.kill();
+    b.child.kill();
+    await Promise.all([a.exited, b.exited]);
+  }
+});
+
+test("serve never removes a serving.json that another process wrote", async () => {
+  const { repo, dir } = setup();
+  const s = await startServe(repo, dir, "--port", "0");
+  const other = { pid: process.pid, url: "http://127.0.0.1:1/", started_at: "2026-01-01T00:00:00.000Z" };
+  try {
+    writeFileSync(join(dir, "serving.json"), JSON.stringify(other));
+    s.child.kill("SIGTERM");
+    await s.exited;
+  } finally {
+    s.stop();
+  }
+  assert.deepEqual(JSON.parse(readFileSync(join(dir, "serving.json"), "utf8")), other);
+});
+
+test("a live server for another run at serving.json's URL is not taken for this run's", async () => {
+  const { repo, dir } = setup();
+  const { servePage } = await import("./server.ts");
+  let ready!: (url: string) => void;
+  const listening = new Promise<string>((r) => (ready = r));
+  const foreign = servePage({
+    list: { title: "Other", intro: [], sections: [], key: "/somewhere/else#2026" },
+    agent: "Agent", initial: {}, open: false, port: 0, save: async () => {}, onListen: ready,
+  });
+  const foreignUrl = await listening;
+  writeFileSync(join(dir, "serving.json"), JSON.stringify({ pid: process.pid, url: foreignUrl, started_at: new Date().toISOString() }));
+  try {
+    const s = await startServe(repo, dir, "--port", "0");
+    try {
+      assert.notEqual(s.url, foreignUrl);
+      assert.equal((await s.finish()).status, 204);
+      assert.equal(await s.exited, 0, s.io.err);
+    } finally {
+      s.stop();
+    }
+  } finally {
+    await fetch(new URL("finish", foreignUrl), { method: "POST", headers: { origin: foreignUrl.replace(/\/$/, "") } });
+    await foreign;
+  }
+});

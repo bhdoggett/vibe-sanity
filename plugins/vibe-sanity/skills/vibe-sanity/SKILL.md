@@ -74,7 +74,8 @@ report shows them.
 ## 5. The person (serve)
 
 Serve the page in the background, output to a log. It exits when the person
-presses Done (or after `--timeout-hours`, default 12):
+presses Done, or when nothing has happened on the page for `--timeout-hours`
+(default 12):
 
 ```bash
 $CLI serve <run> --agent <your name> > <log> 2>&1
@@ -84,8 +85,15 @@ It refuses an invalid run and lists every problem. It logs
 `Serving … at http://127.0.0.1:<port>/`; give the person that URL and a
 one-line tally (N failed, M need a person, K passed). Their ticks, problems
 and notes save to `page-state.json` as they go, and `report.md` is rewritten
-on every change. A person's tick counts as evidence in the report; marks the
-page filled in from the verifier's statuses don't.
+on every change, from the run.json as it is then. A person's tick counts as
+evidence in the report; marks the page filled in from the verifier's
+statuses don't.
+
+A run keeps the same URL each time it is served (another port only when that
+one is taken). If the server has stopped, the page says so and keeps the
+ticks in the browser: serve the run again and reload the page to save them.
+Serving a run that is already served prints `Already serving … at <url>` and
+starts nothing.
 
 ## 6. Report
 
@@ -118,6 +126,12 @@ reviewer the diff `<ref>..HEAD` and tell it to follow the "Release run"
 section of `$SKILL/roles/reviewer.md`. The verifier runs every item without a
 status, as always. Commit before `validate`: a carried check with uncommitted
 changes under its paths is refused.
+
+Checks that can only run once the release is public (installed apps
+updating from the live feed, public download links, store listings) have the
+status `after_release`: they are listed apart and are not part of the
+go/no-go. After publishing, `serve` the same run again so the person can tick
+them, then `report`. A failure there points to a patch release.
 
 Runs are saved to a history outside the repo when the person presses Done and
 on `report`: `~/.local/share/vibe-sanity`, or `$VIBE_SANITY_DATA` or
@@ -161,7 +175,8 @@ $CLI share    <run> [--dry-run] [--upload-evidence [--public]] [--pr <n>]
 Statuses: `pass` (seen working), `fail` (seen broken, or found broken in
 review), `covered` (automated tests only), `blocked` (couldn't run: say
 why), `needs_human` (only a person can judge: say why), `skip` (not run on
-purpose: say why). An item with no status was not run.
+purpose: say why), `after_release` (can only be checked once the release is
+public: say why). An item with no status was not run.
 
 A plain markdown checklist still works for a quick list without a run:
 `$CLI serve <checklist.md> [--results <json>]` (see `roles/reviewer.md` for

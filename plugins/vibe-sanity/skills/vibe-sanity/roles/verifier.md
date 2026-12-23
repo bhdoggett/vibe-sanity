@@ -85,6 +85,8 @@ it needs is refused by `set`, and by `serve` and `report` later.
   saying what is missing.
 - **Only a person can judge** (looks right, feels fast, a real phone):
   `needs_human`, with a note saying what to look at.
+- **An `after_release` item:** leave it alone. Don't run it or change its
+  status; it can only be checked once the release is public.
 - **A "Found in review" item:** try to reproduce it. Reproduced: add your
   evidence and keep `fail`. Not reproduced after a real attempt: add your
   evidence, set the status you saw, and say in the note what you tried.

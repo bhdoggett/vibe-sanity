@@ -6,7 +6,7 @@
  *
  *   run.json         this schema (schema_version 1)
  *   evidence/        recordings, screenshots, command logs
- *   page-state.json  the person's ticks and notes, written by `serve`
+ *   page-state.json  the person's ticks and notes by item id, written by `serve`
  *   report.md        written by `report`
  *
  * An agent with a shell can edit run.json directly, so the rules here are
@@ -21,7 +21,8 @@ import { redact } from "./redact.ts";
 
 export const SCHEMA_VERSION = 1;
 
-export const STATUSES = ["pass", "fail", "covered", "blocked", "needs_human", "skip"] as const;
+/** after_release: can only be checked once the release is public; outside the go/no-go. */
+export const STATUSES = ["pass", "fail", "covered", "blocked", "needs_human", "skip", "after_release"] as const;
 export type Status = (typeof STATUSES)[number];
 
 /** Where an item came from. */
@@ -286,6 +287,7 @@ export function validateRun(raw: unknown, opts: ValidateOptions): string[] {
         case "blocked":
         case "needs_human":
         case "skip":
+        case "after_release":
           if (!isText(it.note)) p(at, `${it.status} needs a note saying why`);
           break;
       }
@@ -350,10 +352,55 @@ function isCarriedTick(it: RunItem): boolean {
   return !!it.carried && it.evidence.some((e) => e.kind === "person");
 }
 
+/** The details under the page's title: repo, branch, commit, date, and the release's start. */
+function runMeta(run: Run, repo?: string): string[] {
+  return [
+    ...(repo ? [repo] : []),
+    `branch ${run.branch}`,
+    `${run.commit.slice(0, 7)}${run.dirty ? " + uncommitted changes" : ""}`,
+    ...(run.created_at ? [run.created_at.slice(0, 10)] : []),
+    ...(run.since ? [`since ${run.since}`] : []),
+  ];
+}
+
+const POSITIONAL = /^\d+(\.\d+)*$/;
+
+/**
+ * A run's page state keyed by item id. Before 1.2 the page keyed it by
+ * position ("<section>.<item>"); such a state is mapped through the run's
+ * current sections, and keys that name no item are dropped. A state is only
+ * read as positional when every key looks positional and none is an item id
+ * (ids may be digits). Anything else is returned as it is.
+ */
+export function pageStateForRun(run: Run, state: PageState): PageState {
+  const keys = Object.keys(state);
+  const ids = new Set(allRunItems(run).map((i) => i.id));
+  if (!keys.length || !keys.every((k) => POSITIONAL.test(k)) || keys.some((k) => ids.has(k))) return state;
+  const out: PageState = {};
+  for (const k of keys) {
+    const [si, ii, ...rest] = k.split(".").map(Number);
+    const id = rest.length ? undefined : run.sections[si]?.items[ii]?.id;
+    if (id !== undefined) out[id] = state[k];
+  }
+  return out;
+}
+
+/**
+ * The page's storage key for a run: its folder and when the run began, so a
+ * run folder made again at the same path never gets the old run's browser copy.
+ */
+export function runKey(dir: string, run: Pick<Run, "created_at">): string {
+  return `${resolve(dir)}#${run.created_at}`;
+}
+
 /** The run as the page's checklist, with each item's status as its agent result. */
-export function runToChecklist(run: Run, dir: string, head: string): Checklist {
+export function runToChecklist(run: Run, dir: string, head: string, opts: { repo?: string } = {}): Checklist {
   return {
     title: run.title,
+    key: runKey(dir, run),
+    home: resolve(dir),
+    meta: runMeta(run, opts.repo),
+    ...(opts.repo ? { repo: opts.repo } : {}),
     intro: [
       ...(run.intro ? [run.intro] : []),
       ...(run.roles.separate ? [] : ["Roles run in one context: the reviewer was not independent of the implementer."]),
@@ -385,6 +432,7 @@ export function runToChecklist(run: Run, dir: string, head: string): Checklist {
           }
           : undefined;
         return {
+          id: it.id,
           text: label ? `**${label}:** ${it.text}` : it.text,
           children: [],
           ...(it.steps?.length ? { steps: it.steps } : {}),
@@ -406,7 +454,7 @@ function evidenceText(it: RunItem): string {
 
 // ---------- the report ----------
 
-export type Bucket = "failed" | "needs_person" | "passed" | "carried" | "skipped";
+export type Bucket = "failed" | "needs_person" | "passed" | "carried" | "skipped" | "after_release";
 
 export interface ReportItem {
   item: RunItem;
@@ -420,25 +468,35 @@ export interface ReportItem {
 
 export interface Report {
   run: Run;
+  /** The repo's name, when known; the report says where the run was. */
+  repo?: string;
   head: string;
   headDirty: boolean;
   items: ReportItem[];
-  /** `carried` is only present when some check was carried over, so other reports are unchanged. */
-  counts: Record<Exclude<Bucket, "carried">, number> & { carried?: number; not_covered: number; total: number; person_checked: number };
+  /** `carried` and `after_release` are only present when there are some, so other reports are unchanged. */
+  counts: Record<Exclude<Bucket, "carried" | "after_release">, number> & {
+    carried?: number;
+    after_release?: number;
+    not_covered: number;
+    total: number;
+    person_checked: number;
+  };
 }
 
 /**
  * Where each item lands. A person's mark on the page wins: their tick is
  * evidence that it works, their problem that it doesn't. Otherwise the
  * verifier's status decides, and anything not proven by running it
- * (covered, blocked, needs_human, never run) needs a person.
+ * (covered, blocked, needs_human, never run) needs a person. An after-release
+ * check waits in its own bucket, outside the go/no-go.
  */
-export function buildReport(run: Run, state: PageState, head: string, headDirty: boolean): Report {
+export function buildReport(run: Run, state: PageState, head: string, headDirty: boolean, opts: { repo?: string } = {}): Report {
   const items: ReportItem[] = [];
-  for (const [si, s] of run.sections.entries()) {
-    for (const [ii, item] of s.items.entries()) {
-      // The page stores each item under "<section>.<item>", as itemIndex numbers them.
-      const saved = state[`${si}.${ii}`];
+  const byId = pageStateForRun(run, state);
+  for (const s of run.sections) {
+    for (const item of s.items) {
+      // The page stores each item under its id.
+      const saved = byId[item.id];
       // A mark the page filled in from the verifier's status is not the person's.
       const person = saved && !saved.seeded ? saved : undefined;
       let bucket: Bucket;
@@ -453,7 +511,7 @@ export function buildReport(run: Run, state: PageState, head: string, headDirty:
       } else {
         const st = item.status;
         bucket = st === "pass" ? (item.carried ? "carried" : "passed")
-          : st === "fail" ? "failed" : st === "skip" ? "skipped" : "needs_person";
+          : st === "fail" ? "failed" : st === "skip" ? "skipped" : st === "after_release" ? "after_release" : "needs_person";
         decidedBy = st ? `verifier: ${st}` : "not run";
       }
       items.push({
@@ -469,6 +527,7 @@ export function buildReport(run: Run, state: PageState, head: string, headDirty:
   const count = (b: Bucket) => items.filter((i) => i.bucket === b).length;
   return {
     run,
+    ...(opts.repo ? { repo: opts.repo } : {}),
     head,
     headDirty,
     items,
@@ -478,6 +537,7 @@ export function buildReport(run: Run, state: PageState, head: string, headDirty:
       passed: count("passed"),
       skipped: count("skipped"),
       ...(count("carried") ? { carried: count("carried") } : {}),
+      ...(count("after_release") ? { after_release: count("after_release") } : {}),
       not_covered: run.not_covered.length,
       total: items.length,
       person_checked: items.filter((i) => i.decidedBy.startsWith("person")).length,
@@ -492,6 +552,7 @@ const STATUS_LABEL: Record<Status, string> = {
   blocked: "blocked",
   needs_human: "needs a person",
   skip: "skipped",
+  after_release: "after release",
 };
 
 /** Where a reader can open an evidence file, when it has been uploaded. */
@@ -543,11 +604,11 @@ export function reportMarkdown(rep: Report, link: EvidenceLink = () => undefined
     "",
     `**${c.failed} failed · ${c.needs_person} need a person · ${
       c.carried ? `${c.passed + c.carried} passed (${c.carried} carried over)` : `${c.passed} passed`
-    } · ${c.skipped} skipped** · ${c.not_covered} not covered${
+    } · ${c.skipped} skipped${c.after_release ? ` · ${c.after_release} after release` : ""}** · ${c.not_covered} not covered${
       c.person_checked ? ` · ${c.person_checked} decided by a person` : ""
     }`,
     "",
-    `Run on ${commit} (branch \`${run.branch}\`)${headNote}. ${roles}${run.rounds ? ` ${run.rounds} verify round${run.rounds > 1 ? "s" : ""}.` : ""}`,
+    `Run on ${commit} (branch \`${run.branch}\`)${rep.repo ? ` in ${rep.repo}` : ""}${headNote}. ${roles}${run.rounds ? ` ${run.rounds} verify round${run.rounds > 1 ? "s" : ""}.` : ""}`,
     "",
   ];
   const section = (title: string, bucket: Bucket, empty: string) => {
@@ -559,6 +620,11 @@ export function reportMarkdown(rep: Report, link: EvidenceLink = () => undefined
   section("Needs a person", "needs_person", "None.");
   section("Passed", "passed", "None.");
   if (run.since || c.carried) section("Carried over", "carried", "None.");
+  if (c.after_release) {
+    lines.push(`### After release (${c.after_release})`, "");
+    lines.push("_Can only be checked once the release is public. Tick them on the page after publishing (serve this run again), then run report._", "");
+    lines.push(rep.items.filter((i) => i.bucket === "after_release").map((r) => reportLine(r, link)).join("\n"), "");
+  }
   lines.push(`### Not covered (lower risk) (${run.not_covered.length})`, "");
   lines.push(
     run.not_covered.length

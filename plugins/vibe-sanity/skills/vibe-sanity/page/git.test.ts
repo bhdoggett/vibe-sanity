@@ -15,6 +15,7 @@ import {
   pathsDirty,
   pathsMatchFiles,
   repoId,
+  repoName,
   resolveRef,
 } from "./git.ts";
 
@@ -143,4 +144,31 @@ test("pathsDirty: uncommitted changes under the paths only", () => {
   assert.equal(pathsDirty(root, ["new.ts"]), true, "untracked files count");
   assert.equal(pathsDirty(root, []), null);
   assert.equal(pathsDirty(mkdtempSync(join(tmpdir(), "vs-nogit-")), ["x"]), null);
+});
+
+test("repoName: the origin's last path segment without .git, never its credentials; else the folder name", () => {
+  const root = newRepo();
+  assert.equal(repoName(root), root.split("/").pop());
+  const cases: [string, string][] = [
+    ["git@github.com:owner/widget.git", "widget"],
+    ["https://example.com/owner/widget", "widget"],
+    ["https://example.com/owner/widget.git/", "widget"],
+    ["https://user:s3cr3t-tok@example.com/owner/widget.git", "widget"],
+    ["ssh://git@example.com:7999/team/widget.git", "widget"],
+    ["user:SECRET@host:name.git", "name"],
+    ["user:SECRET@host:team/my%20widget.git", "my widget"],
+    ["https://example.com/team/my%20widget.git", "my widget"],
+  ];
+  sh(root, "remote", "add", "origin", cases[0][0]);
+  for (const [url, name] of cases) {
+    sh(root, "remote", "set-url", "origin", url);
+    assert.equal(repoName(root), name, url);
+  }
+  // A URL with nothing after the host gives no name from it; never the credential part.
+  sh(root, "remote", "set-url", "origin", "https://user:s3cr3t-tok@example.com");
+  assert.equal(repoName(root), root.split("/").pop());
+  for (const url of ["user:SECRET@host", "user:SECRET@host:", "x:SECRET@a@host:"]) {
+    sh(root, "remote", "set-url", "origin", url);
+    assert.doesNotMatch(repoName(root), /SECRET/, url);
+  }
 });

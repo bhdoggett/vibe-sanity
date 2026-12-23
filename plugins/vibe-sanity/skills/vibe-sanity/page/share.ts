@@ -13,7 +13,7 @@ import { spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { type Args, loadRunChecked, runDir } from "./commands.ts";
+import { type Args, loadRunChecked, repoOf, runDir } from "./commands.ts";
 import { parsePageState } from "./checklist.ts";
 import { gitStateOrNone } from "./git.ts";
 import { allRunItems, buildReport, reportMarkdown } from "./run.ts";
@@ -90,7 +90,7 @@ export function cmdShare(args: Args): number {
   try {
     state = parsePageState(JSON.parse(readFileSync(join(dir, "page-state.json"), "utf8"))) ?? {};
   } catch { /* no page state: nobody has ticked anything */ }
-  const report = buildReport(run, state, g.commit, g.dirty);
+  const report = buildReport(run, state, g.commit, g.dirty, { repo: repoOf(dir) });
   const dry = !!args.flags["dry-run"];
 
   const prArg = typeof args.flags.pr === "string" ? args.flags.pr : undefined;

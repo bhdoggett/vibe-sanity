@@ -194,3 +194,22 @@ test("saving an older run after a newer one still prunes the older evidence", ()
   assert.ok(!existsSync(join(store["dir"], "runs", runFolderName("f", C1), "evidence/a.gif")));
   assert.ok(existsSync(join(store["dir"], "runs", runFolderName("f", C2), "evidence/a.gif")));
 });
+
+test("a person's tick keyed by id becomes person evidence on that item, after an item was inserted before it", () => {
+  const store = new LocalHistoryStore(tmp());
+  const run = makeRun([item("one"), item("inserted"), item("two")]);
+  const dir = runFolder(run, { two: { done: true } });
+  store.save(dir);
+  const items = store.read(runFolderName("f", C1))!.run.sections[0].items;
+  assert.deepEqual(items.map((i) => i.evidence.length), [0, 0, 1]);
+  assert.equal(items[2].evidence[0].kind, "person");
+});
+
+test("history save migrates positional page state to item ids", () => {
+  const store = new LocalHistoryStore(tmp());
+  const dir = runFolder(makeRun([item("one"), item("two")]), { "0.1": { done: true } });
+  store.save(dir);
+  const saved = store.read(runFolderName("f", C1))!;
+  assert.deepEqual(saved.state, { two: { done: true } });
+  assert.equal(saved.run.sections[0].items[1].evidence[0].kind, "person");
+});

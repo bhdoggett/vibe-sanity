@@ -386,3 +386,143 @@ test("origin person goes only with kind person, and kind person only with origin
   assert.ok(check(ev("person", { origin: "verifier", text: undefined })).includes("item a evidence 2: person evidence must have origin person"));
   assert.deepEqual(check(ev("person", { origin: "person", text: undefined })), []);
 });
+
+test("the page's storage key is the run folder's absolute path and the run's start; the port follows the path alone", () => {
+  const run = makeRun([item("a")]);
+  const dir = "/work/app/.vibe-sanity/runs/main-abc1234";
+  const list = runToChecklist(run, dir, C1);
+  assert.equal(list.key, `${dir}#2026-12-21T00:00:00Z`);
+  assert.equal(list.home, dir);
+  assert.equal(runToChecklist(run, "relative/run", C1).home, join(process.cwd(), "relative/run"));
+  // A run folder made again at the same path is another run: its browser copy must not come back.
+  const again = runToChecklist(makeRun([item("a")], { created_at: "2026-12-22T09:00:00Z" }), dir, C1);
+  assert.notEqual(again.key, list.key);
+  assert.equal(again.home, list.home);
+  const html = renderHtml(runToChecklist(run, "/work/x/run", C1), { served: true });
+  assert.ok(html.includes(`const KEY = 'vibe-sanity:' + "/work/x/run#2026-12-21T00:00:00Z";`));
+  assert.notEqual(renderHtml(again, { served: true }).match(/const KEY = .*;/)![0], renderHtml(list, { served: true }).match(/const KEY = .*;/)![0]);
+});
+// ---- after release ----
+
+test("after_release needs a note saying why, and no evidence", () => {
+  assert.deepEqual(problems(makeRun([item("u", { status: "after_release" })])), ["item u: after_release needs a note saying why"]);
+  assert.deepEqual(problems(makeRun([item("u", { status: "after_release", note: "reads the live latest.json" })])), []);
+});
+
+test("report: after-release checks get their own bucket, section and summary; a person's mark still wins", () => {
+  const run = makeRun([
+    item("p", { status: "pass", evidence: [ev("http")] }),
+    item("u1", { status: "after_release", note: "updater reads the live latest.json" }),
+    item("u2", { status: "after_release", note: "public download links" }),
+    item("u3", { status: "after_release", note: "store listing" }),
+    item("u4", { status: "after_release", note: "release notes page" }),
+    item("u5", { status: "after_release", note: "homebrew cask" }),
+  ]);
+  const state = { "0.2": { done: true }, "0.3": { problem: true }, "0.4": { skipped: true } };
+  const rep = buildReport(run, state, C1, false);
+  assert.deepEqual(
+    { ...rep.counts },
+    { failed: 1, needs_person: 0, passed: 2, skipped: 1, after_release: 2, not_covered: 1, total: 6, person_checked: 3 },
+  );
+  assert.equal(rep.items[1].decidedBy, "verifier: after_release");
+  const md = reportMarkdown(rep);
+  assert.match(md, /\*\*1 failed · 0 need a person · 2 passed · 1 skipped · 2 after release\*\* · 1 not covered/);
+  const at = md.indexOf("### After release (2)");
+  assert.ok(at > md.indexOf("### Passed") && at < md.indexOf("### Not covered"), md);
+  assert.ok(md.includes("### After release (2)\n\n_Can only be checked once the release is public. Tick them on the page after publishing (serve this run again), then run report._\n\n- Check u1"), md);
+  assert.match(md, /- Check u1\n  _after release_\n  updater reads the live latest.json/);
+});
+
+test("report: no after-release count or section when there are none", () => {
+  const rep = buildReport(makeRun([item("p", { status: "pass", evidence: [ev("http")] })]), {}, C1, false);
+  assert.equal("after_release" in rep.counts, false);
+  assert.doesNotMatch(reportMarkdown(rep), /after release|After release/);
+});
+
+test("page: an after-release check has its own badge, strip segment and tally entry", () => {
+  const list = runToChecklist(makeRun([item("u", { status: "after_release", note: "live latest.json" })]), "/run", C1);
+  assert.equal(list.sections[0].items[0].agent?.status, "after_release");
+  const html = renderHtml(list, { served: true });
+  assert.match(html, /<div class="agent agent-after_release"><span class="badge">After release<\/span>/);
+  assert.ok(html.includes(".agent-after_release {"));
+  assert.ok(html.includes(".strip button.after-release {"));
+  assert.ok(html.includes("'after release'"));
+  assert.ok(html.includes("li.dataset.agent === 'after_release'"));
+});
+
+// ---- page header and report: repo and run details ----
+
+test("page: a meta line under the title with the repo, branch, commit, date and since; the tab names the repo", () => {
+  const run = makeRun([item("a")], { since: "v1.0", dirty: true });
+  const list = runToChecklist(run, "/run", C1, { repo: "wid<get>" });
+  assert.deepEqual(list.meta, ["wid<get>", "branch feature", "1111111 + uncommitted changes", "2026-12-21", "since v1.0"]);
+  const html = renderHtml(list);
+  assert.ok(html.includes('<p class="meta">wid&lt;get&gt; · branch feature · 1111111 + uncommitted changes · 2026-12-21 · since v1.0</p>'), "meta line");
+  assert.ok(html.includes("<title>PR 7 · wid&lt;get&gt;</title>"));
+  assert.ok(html.includes(".meta {"));
+});
+
+test("page: without a repo, the meta line has the rest and the tab is the title", () => {
+  const list = runToChecklist(makeRun([item("a")]), "/run", C1);
+  assert.deepEqual(list.meta, ["branch feature", "1111111", "2026-12-21"]);
+  const html = renderHtml(list);
+  assert.ok(html.includes("<title>PR 7</title>"));
+  assert.equal(renderHtml({ ...list, meta: undefined }).includes('<p class="meta">'), false);
+});
+
+test("report: names the repo when it is known", () => {
+  const run = makeRun([item("p", { status: "pass", evidence: [ev("http")] })]);
+  assert.match(reportMarkdown(buildReport(run, {}, C1, false, { repo: "widget" })), /^Run on `1111111` \(branch `feature`\) in widget\. /m);
+  assert.match(reportMarkdown(buildReport(run, {}, C1, false)), /^Run on `1111111` \(branch `feature`\)\. /m);
+});
+
+test("docs: SKILL.md names every run status, and the README the after-release checks and how serve keeps work", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { STATUSES } = await import("./run.ts");
+  const skill = readFileSync(new URL("../SKILL.md", import.meta.url), "utf8");
+  for (const s of STATUSES) assert.ok(skill.includes(`\`${s}\``), `SKILL.md names ${s}`);
+  const readme = readFileSync(new URL("../../../../../README.md", import.meta.url), "utf8");
+  assert.match(readme, /`after_release`/);
+  assert.match(readme, /same URL/);
+});
+
+// ---- page state keyed by item id ----
+
+test("report: a tick on an item stays on it when an item is inserted before it", () => {
+  const state = { b: { done: true, note: "looked fine" } };
+  const before = buildReport(makeRun([item("a"), item("b")]), state, C1, false);
+  const after = buildReport(makeRun([item("a"), item("new"), item("b")]), state, C1, false);
+  for (const rep of [before, after]) {
+    const b = rep.items.find((i) => i.item.id === "b")!;
+    assert.equal(b.bucket, "passed");
+    assert.equal(b.personNote, "looked fine");
+    assert.equal(rep.counts.passed, 1);
+  }
+  assert.equal(after.items.find((i) => i.item.id === "new")!.bucket, "needs_person");
+});
+
+test("pageStateForRun: positional state maps to item ids through the run; unresolved keys drop", async () => {
+  const { pageStateForRun } = await import("./run.ts");
+  const run = makeRun([item("a"), item("b")], { sections: [{ heading: "One", items: [item("a"), item("b")] }, { heading: "Two", items: [item("c")] }] });
+  assert.deepEqual(
+    pageStateForRun(run, { "0.1": { done: true }, "1.0": { note: "n" }, "0.7": { done: true }, "3.0": { done: true } }),
+    { b: { done: true }, c: { note: "n" } },
+  );
+  // Already keyed by id: unchanged.
+  assert.deepEqual(pageStateForRun(run, { b: { done: true } }), { b: { done: true } });
+  // An id that looks positional is an id: never migrated.
+  const digits = makeRun([item("0"), item("1")]);
+  assert.deepEqual(pageStateForRun(digits, { "0": { done: true }, "0.1": { done: true } }), { "0": { done: true }, "0.1": { done: true } });
+  assert.deepEqual(pageStateForRun(digits, {}), {});
+});
+
+test("page: a run's items are keyed by id; a markdown checklist's by position", () => {
+  const list = runToChecklist(makeRun([item("lock-route"), item("b")]), "/run", C1);
+  assert.equal(list.sections[0].items[0].id, "lock-route");
+  const html = renderHtml(list, { served: true });
+  assert.ok(html.includes('data-id="lock-route"'));
+  assert.ok(html.includes('data-id="b"'));
+  assert.ok(!html.includes('data-id="0.0"'));
+  // The browser's unsaved copy is replayed whatever the keys are.
+  assert.ok(html.includes("KEY + ':unsaved'"));
+});

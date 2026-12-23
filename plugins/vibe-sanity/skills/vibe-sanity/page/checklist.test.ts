@@ -300,3 +300,56 @@ test("copy buttons appear only where the server can copy files", () => {
   assertStringIncludes(renderHtml(list, { served: true, media, copyFiles: true }), 'class="copy-media"');
   assertEquals(renderHtml(list, { served: true, media, copyFiles: false }).includes('class="copy-media"'), false);
 });
+
+test("renderHtml served: a heartbeat, the stopped and stopping banners, and unsaved changes kept for replay", () => {
+  const list = parseChecklist("# T\n## A\n- a\n");
+  const served = renderHtml(list, { served: true });
+  assertStringIncludes(served, "fetch('/ping')");
+  assertStringIncludes(served, "20000");
+  assertStringIncludes(served, "The server has stopped. Your ticks and notes are kept in this browser. Ask Claude to serve this checklist again, then reload this page to save them.");
+  assertStringIncludes(served, "The server stops at ' + ");
+  assertStringIncludes(served, "' unless something changes on this page.");
+  assertStringIncludes(served, "KEY + ':unsaved'");
+  assertStringIncludes(served, "'Restored unsaved changes'");
+  // Reset clears the unsaved flag too, so a stopped server's leftovers are not replayed.
+  assertStringIncludes(served, "localStorage.removeItem(KEY);\n    localStorage.removeItem(UNSAVED);");
+  // A ping or save answered by another checklist's server counts as stopped.
+  assertStringIncludes(served, "p.key !== SERVER_KEY");
+  assertStringIncludes(served, "r.status === 409");
+  assertStringIncludes(served, "'x-vibe-sanity-key': SERVER_KEY");
+  assertStringIncludes(served, 'class="banner banner-stopped"');
+  assertStringIncludes(served, ".banner-stopped {");
+  // A saved page has no server to ping.
+  assertEquals(renderHtml(list).includes('id="server-stopped"'), false);
+  // Keyed by the checklist's key when it has one, else by the title.
+  assertStringIncludes(renderHtml(list), `const KEY = 'vibe-sanity:' + "T";`);
+  assertStringIncludes(renderHtml({ ...list, key: "/a/run" }), `const KEY = 'vibe-sanity:' + "/a/run";`);
+});
+
+test("parseResults accepts after_release", () => {
+  assertEquals(parseResults([{ match: "a", status: "after_release", note: "live only" }])[0].status, "after_release");
+});
+
+test("renderHtml: markdown items keep positional ids, and the copied summary indents by depth, not by id", () => {
+  const html = renderHtml(parseChecklist("# T\n## A\n- a\n  - a1\n- b\n"));
+  assertStringIncludes(html, 'data-id="0.0" data-depth="0"');
+  assertStringIncludes(html, 'data-id="0.0.0" data-depth="1"');
+  assertStringIncludes(html, 'data-id="0.1" data-depth="0"');
+  assertStringIncludes(html, "const depth = Number(li.dataset.depth);");
+  const listed = itemIndex({ title: "T", intro: [], sections: [{ heading: "A", notes: [], items: [{ id: "x", text: "x", children: [] }] }] });
+  assertEquals(listed[0].id, "x");
+});
+
+test("renderHtml: the banners sit in the header's flow; the saved label can't push Done onto its own row", () => {
+  const served = renderHtml(parseChecklist("# T\n## A\n- a\n"), { served: true });
+  assert.ok(served.indexOf('id="server-stopped"') > served.indexOf("<header>"), "inside the header");
+  assert.ok(served.indexOf('id="server-stopped"') < served.indexOf('<div class="head">'), "above the title");
+  assertEquals(/\.banner \{[^}]*position: fixed/.test(served), false);
+  assert.match(served, /#saved \{[^}]*text-overflow: ellipsis/);
+});
+
+test("renderHtml: a section's count leaves out unticked after-release checks, as the tally does", () => {
+  const served = renderHtml(parseChecklist("# T\n## A\n- a\n"), { served: true });
+  assertStringIncludes(served, "const LATER = OPEN + '[data-agent=\"after_release\"]';");
+  assertStringIncludes(served, "const all = s.querySelectorAll('li[data-id]').length - s.querySelectorAll(LATER).length;");
+});

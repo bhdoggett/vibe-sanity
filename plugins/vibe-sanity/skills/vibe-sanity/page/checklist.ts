@@ -28,7 +28,8 @@
  *
  * Each test can be ticked, marked as a problem (tested, and something is
  * wrong), marked skipped (not tested, on purpose) or given a note. The page
- * keeps that in localStorage, keyed by the title, so a reload keeps progress.
+ * keeps that in localStorage, keyed by the checklist's path (or its title), so a
+ * reload keeps progress.
  * "Hide completed" and "Hide skipped" filter them out. "Copy results" puts a
  * markdown summary on the clipboard, problems first, ready to paste into a PR.
  *
@@ -37,10 +38,11 @@
  * checklist as it changes, so Claude can read them, and "Done — send to
  * Claude" ends the method, so a run in the background reports back by itself.
  */
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 
 export interface AgentResult {
-  status: "pass" | "fail" | "skip" | "covered" | "blocked" | "needs_human";
+  status: "pass" | "fail" | "skip" | "covered" | "blocked" | "needs_human" | "after_release";
   note: string;
   evidence?: string;
   gif?: string;
@@ -52,6 +54,8 @@ export interface AgentResult {
 }
 
 export interface Item {
+  /** A run item's id: the page stores its state under it. Unset in a markdown checklist, which uses positions. */
+  id?: string;
   text: string;
   children: Item[];
   /**
@@ -82,6 +86,18 @@ export interface Checklist {
   notCovered?: string[];
   /** Checks from the earlier run that no longer apply, shown collapsed like Not covered. */
   retired?: { text: string; reason: string }[];
+  /**
+   * What the page's browser storage is keyed by: the run folder's or the
+   * markdown file's absolute path, so two checklists with the same title never
+   * share ticks. The title when unset.
+   */
+  key?: string;
+  /** The run folder's or file's absolute path: the server's preferred port comes from it. */
+  home?: string;
+  /** Details shown in one muted line under the title: repo, branch, commit, date. */
+  meta?: string[];
+  /** The repo's name, added to the browser tab's title. */
+  repo?: string;
 }
 
 const BULLET = /^(\s*)[-*]\s+(?:\[[ xX]\]\s+)?(.*)$/;
@@ -140,6 +156,11 @@ export function parseChecklist(markdown: string): Checklist {
   return list;
 }
 
+/** A short id for a checklist's key: the server and its page compare it, so a page never saves to another checklist's server. */
+export function keyId(key: string): string {
+  return createHash("sha256").update(key).digest("hex").slice(0, 16);
+}
+
 export function countItems(items: Item[]): number {
   return items.reduce((n, i) => n + 1 + countItems(i.children), 0);
 }
@@ -169,7 +190,7 @@ export function itemIndex(list: Checklist): IndexedItem[] {
   const out: IndexedItem[] = [];
   const walk = (items: Item[], prefix: string, section: string, depth: number) =>
     items.forEach((item, i) => {
-      const id = `${prefix}.${i}`;
+      const id = item.id ?? `${prefix}.${i}`;
       out.push({ id, section, text: item.text, depth, agent: item.agent });
       walk(item.children, id, section, depth + 1);
     });
@@ -278,7 +299,7 @@ export interface ResultEntry {
   video?: string;
 }
 
-const STATUSES = ["pass", "fail", "skip", "covered", "blocked", "needs_human"];
+const STATUSES = ["pass", "fail", "skip", "covered", "blocked", "needs_human", "after_release"];
 
 /** A results file's entries, checked; a bad entry throws with its position. */
 export function parseResults(raw: unknown): ResultEntry[] {
@@ -385,6 +406,8 @@ function renderAgent(result: AgentResult, ctx: RenderContext): string {
     ? "Covered by tests"
     : result.status === "needs_human"
     ? "Needs a person"
+    : result.status === "after_release"
+    ? "After release"
     : `${escapeHtml(ctx.agent)}: ${result.status}`;
   const carried = result.carried
     ? ` <span class="badge badge-carried">${escapeHtml(result.carried)}</span>`
@@ -394,17 +417,17 @@ function renderAgent(result: AgentResult, ctx: RenderContext): string {
   }${evidence}${recording}</div>`;
 }
 
-function renderItems(items: Item[], prefix: string, ctx: RenderContext): string {
+function renderItems(items: Item[], prefix: string, ctx: RenderContext, depth = 0): string {
   if (!items.length) {
     return "";
   }
   const rows = items.map((item, i) => {
-    const id = `${prefix}.${i}`;
+    const id = item.id ?? `${prefix}.${i}`;
     const a = item.agent;
     // Progress is stored by id; data-text carries the raw markdown for the
     // copied summary.
     const data = [
-      `data-id="${id}"`,
+      `data-id="${escapeHtml(id)}" data-depth="${depth}"`,
       `data-text="${escapeHtml(item.text)}"`,
       a ? `data-agent="${a.status}" data-agent-note="${escapeHtml(a.note)}"` : "",
       a?.startDone ? `data-start-done="1"` : "",
@@ -431,7 +454,7 @@ function renderItems(items: Item[], prefix: string, ctx: RenderContext): string 
   ${a ? renderAgent(a, ctx) : ""}
   ${item.steps?.length ? `<ol class="how">${item.steps.map((s) => `<li>${inline(s)}</li>`).join("")}</ol>` : ""}
   <textarea class="note" placeholder="What you saw: ids, steps, anything odd" hidden></textarea>
-  ${renderItems(item.children, id, ctx)}
+  ${renderItems(item.children, id, ctx, depth + 1)}
 </li>`;
   });
   return `<ul>${rows.join("\n")}</ul>`;
@@ -462,7 +485,7 @@ function renderRetired(items: { text: string; reason: string }[]): string {
  */
 export function renderHtml(
   list: Checklist,
-  opts: { served?: boolean; media?: MediaUrl; agent?: string; copyFiles?: boolean } = {},
+  opts: { served?: boolean; media?: MediaUrl; agent?: string; copyFiles?: boolean; restart?: string } = {},
 ): string {
   const served = !!opts.served;
   const ctx: RenderContext = {
@@ -494,18 +517,25 @@ ${renderItems(s.items, String(i), ctx)}
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${escapeHtml(list.title)}</title>
+<title>${escapeHtml(list.repo ? `${list.title} · ${list.repo}` : list.title)}</title>
 <style>
 ${PAGE_CSS}
 </style>
 </head>
 <body>
 <header>
+${served ? `<div class="banner banner-stopped" id="server-stopped" role="alert" hidden>The server has stopped. Your ticks and notes are kept in this browser. ${
+  opts.restart
+    ? `Ask ${escapeHtml(opts.agent || "Claude")} to run <code id="restart-cmd">${escapeHtml(opts.restart)}</code> <button type="button" class="copy-cmd">copy</button> then reload this page to save them.`
+    : `Ask ${escapeHtml(opts.agent || "Claude")} to serve this checklist again, then reload this page to save them.`
+}</div>
+<div class="banner banner-expiring" id="server-expiring" role="status" hidden></div>` : ""}
   <div class="head">
     <div class="title-row">
       <h1>${inline(list.title)}</h1>
       <span class="tally" id="summary"></span>
     </div>
+    ${list.meta?.length ? `<p class="meta">${list.meta.map(escapeHtml).join(" · ")}</p>` : ""}
     <div class="strip" id="progress" role="group" aria-label="Progress: one block per test, select one to go to it"></div>
     <div class="strip-label" id="strip-label"></div>
     <div class="tools">
@@ -527,34 +557,75 @@ ${sections}
 </main>
 <script>
 (async () => {
-  const KEY = 'vibe-sanity:' + ${JSON.stringify(list.title)};
+  const KEY = 'vibe-sanity:' + ${JSON.stringify(list.key ?? list.title)};
+  const UNSAVED = KEY + ':unsaved';
   const SERVED = ${served ? "true" : "false"};
+  // The server says which checklist it serves; another one's answer counts as stopped.
+  const SERVER_KEY = ${JSON.stringify(keyId(list.key ?? list.title))};
   const AGENT = ${JSON.stringify(ctx.agent)};
   const state = JSON.parse(localStorage.getItem(KEY) || '{}');
-  // Served, the file the server keeps is the record: it wins over this browser's copy.
+  // Served, the file the server keeps is the record: it wins over this
+  // browser's copy, unless this browser has changes the server never got
+  // (it had stopped). Those are pushed again below.
+  let restored = false;
   if (SERVED) {
-    try {
-      const r = await fetch('/state');
-      if (r.ok) {
-        const remote = await r.json();
-        if (remote && Object.keys(remote).length) {
-          for (const k of Object.keys(state)) delete state[k];
-          Object.assign(state, remote);
+    restored = localStorage.getItem(UNSAVED) === '1' && Object.keys(state).length > 0;
+    if (!restored) {
+      try {
+        const r = await fetch('/state');
+        if (r.ok) {
+          const remote = await r.json();
+          if (remote && Object.keys(remote).length) {
+            for (const k of Object.keys(state)) delete state[k];
+            Object.assign(state, remote);
+          }
         }
-      }
-    } catch (e) { /* the server is gone; carry on with this browser's copy */ }
+      } catch (e) { /* the server is gone; carry on with this browser's copy */ }
+    }
   }
   const items = [...document.querySelectorAll('li[data-id]')];
   const sectionsEl = [...document.querySelectorAll('section')];
   const savedLabel = document.getElementById('saved');
   let pending = null;
+
+  // The heartbeat: a banner when the server has stopped, and a softer one
+  // when it is about to stop for lack of activity. A ping is not activity.
+  const stoppedBanner = document.getElementById('server-stopped');
+  const expiringBanner = document.getElementById('server-expiring');
+  const stopped = () => { stoppedBanner.hidden = false; expiringBanner.hidden = true; };
+  const ping = () => fetch('/ping')
+    .then((r) => (r.ok ? r.json() : Promise.reject(new Error('no server'))))
+    .then((p) => {
+      if (p.key !== SERVER_KEY) throw new Error('another checklist');
+      stoppedBanner.hidden = true;
+      const at = new Date(p.expires_at);
+      const soon = at.getTime() - Date.now() < 30 * 60 * 1000;
+      const hhmm = String(at.getHours()).padStart(2, '0') + ':' + String(at.getMinutes()).padStart(2, '0');
+      expiringBanner.textContent = 'The server stops at ' + hhmm + ' unless something changes on this page.';
+      expiringBanner.hidden = !soon;
+    })
+    .catch(stopped);
+  if (SERVED) { ping(); setInterval(ping, 20000); }
   // Sent a moment after the last change, so typing a note is one save, not one per key.
-  const push = () => fetch('/state', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(state) })
-    .then((r) => { savedLabel.textContent = r.ok ? 'Saved' : 'Not saved'; })
-    .catch(() => { savedLabel.textContent = 'Not saved: the server has stopped'; });
+  let changes = 0;
+  const push = () => {
+    const sent = changes;
+    return fetch('/state', { method: 'PUT', headers: { 'content-type': 'application/json', 'x-vibe-sanity-key': SERVER_KEY }, body: JSON.stringify(state) })
+    .then((r) => {
+      // 409: the server at this address serves another checklist now.
+      if (r.status === 409 || !r.ok) throw new Error('not saved');
+      if (changes === sent) localStorage.removeItem(UNSAVED);
+      savedLabel.textContent = restored ? 'Restored unsaved changes' : 'Saved';
+      restored = false;
+    })
+    .catch(() => { savedLabel.textContent = 'Not saved'; stopped(); ping(); });
+  };
   const save = () => {
     localStorage.setItem(KEY, JSON.stringify(state));
     if (!SERVED) return;
+    // Cleared once the server has it; until then this browser's copy is the newer one.
+    localStorage.setItem(UNSAVED, '1');
+    changes++;
     savedLabel.textContent = 'Saving…';
     clearTimeout(pending);
     pending = setTimeout(push, 400);
@@ -595,6 +666,8 @@ ${sections}
   // A skipped test, or one with a problem, is settled like a done one: it
   // counts toward progress, but is reported separately.
   const OPEN = 'li[data-id]:not(.done):not(.skipped):not(.problem)';
+  // An open after-release check can't be done before publishing: it is neither settled nor to go.
+  const LATER = OPEN + '[data-agent="after_release"]';
   const hiding = {
     done: localStorage.getItem(KEY + ':hideDone') === '1',
     skipped: localStorage.getItem(KEY + ':hideSkipped') === '1',
@@ -670,8 +743,8 @@ ${sections}
       li.classList.toggle('gone', hidesSelf(li) && [...kids].every((k) => k.classList.contains('gone')));
     }
     for (const s of sectionsEl) {
-      const all = s.querySelectorAll('li[data-id]').length;
-      const settled = all - s.querySelectorAll(OPEN).length;
+      const all = s.querySelectorAll('li[data-id]').length - s.querySelectorAll(LATER).length;
+      const settled = all - (s.querySelectorAll(OPEN).length - s.querySelectorAll(LATER).length);
       s.querySelector('.count').textContent = settled + ' of ' + all;
       s.querySelector('.mini > i').style.width = (all ? (100 * settled) / all : 0) + '%';
       s.classList.toggle('settled', all > 0 && settled === all);
@@ -682,10 +755,16 @@ ${sections}
       seg.className = li.classList.contains('problem') ? 'problem'
         : li.classList.contains('done') ? 'done'
         : li.classList.contains('skipped') ? 'skipped'
+        : li.dataset.agent === 'after_release' ? 'after-release'
         : ['covered', 'needs_human', 'blocked'].includes(li.dataset.agent) ? 'covered' : '';
     }
-    const open = items.length - done - problems - skipped;
-    document.getElementById('summary').innerHTML = [[done, 'done'], [problems, 'problems'], [skipped, 'skipped'], [open, 'to go']]
+    // An unticked after-release check can't be done yet, so it isn't "to go".
+    const later = items.filter((li) => li.matches(LATER)).length;
+    const open = items.length - done - problems - skipped - later;
+    const tally = [[done, 'done'], [problems, 'problems'], [skipped, 'skipped']];
+    if (later) tally.push([later, 'after release']);
+    tally.push([open, 'to go']);
+    document.getElementById('summary').innerHTML = tally
       .map(([n, what]) => '<span><b>' + n + '</b> ' + what + '</span>').join('');
   }
 
@@ -747,6 +826,7 @@ ${sections}
   document.getElementById('reset').addEventListener('click', () => {
     if (!confirm('Clear every tick and note?')) return;
     localStorage.removeItem(KEY);
+    localStorage.removeItem(UNSAVED);
     if (SERVED) {
       for (const k of Object.keys(state)) delete state[k];
       clearTimeout(pending);
@@ -771,7 +851,7 @@ ${sections}
     for (const s of sectionsEl) {
       lines.push('### ' + s.dataset.heading);
       for (const li of s.querySelectorAll('li[data-id]')) {
-        const depth = li.dataset.id.split('.').length - 2;
+        const depth = Number(li.dataset.depth);
         const st = state[li.dataset.id] || {};
         lines.push('  '.repeat(depth) + '- [' + (st.done ? 'x' : ' ') + '] ' + li.dataset.text + (st.skipped ? ' (skipped)' : st.problem ? ' (problem)' : ''));
         if (li.dataset.agent) lines.push('  '.repeat(depth + 1) + '> ' + AGENT + ' (' + li.dataset.agent + '): ' + li.dataset.agentNote);
@@ -787,6 +867,12 @@ ${sections}
   });
 
   document.addEventListener('click', async (e) => {
+    const c = e.target.closest('.copy-cmd');
+    if (c) {
+      await navigator.clipboard.writeText(document.getElementById('restart-cmd').textContent);
+      c.textContent = 'Copied'; setTimeout(() => { c.textContent = 'copy'; }, 1500);
+      return;
+    }
     const b = e.target.closest('.copy-media');
     if (!b) return;
     const r = await fetch(b.dataset.src, { method: 'POST' }).catch(() => null);

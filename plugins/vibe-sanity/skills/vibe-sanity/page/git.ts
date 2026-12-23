@@ -1,5 +1,6 @@
 /** The few git facts a run records. Every call tolerates a folder that is not a repo. */
 import { spawnSync } from "node:child_process";
+import { basename } from "node:path";
 
 function git(cwd: string, ...args: string[]): string | null {
   const r = spawnSync("git", args, { cwd, encoding: "utf8" });
@@ -113,4 +114,34 @@ export function mergeMessages(root: string, from: string, to: string): { sha: st
 
 export function originUrl(root: string): string | null {
   return git(root, "remote", "get-url", "origin") || null;
+}
+
+/**
+ * The repo's name for people: the last path segment of the origin URL without
+ * `.git`, else the folder's name. Only the path is read, so a credential in
+ * the URL is never part of it.
+ */
+export function repoName(root: string): string {
+  const url = originUrl(root)?.trim() ?? "";
+  let path = url;
+  if (url.includes("://")) {
+    try {
+      path = new URL(url).pathname;
+    } catch {
+      path = "";
+    }
+  } else {
+    // scp-like (user@host:owner/name.git) or a local path. Nothing before the
+    // last "@" is read: it may hold a credential.
+    const host = url.slice(url.lastIndexOf("@") + 1);
+    path = /^[^/]*:/.test(host) ? host.slice(host.indexOf(":") + 1) : url.includes("@") ? "" : url;
+  }
+  const raw = path.split("/").filter(Boolean).pop()?.replace(/\.git$/, "") ?? "";
+  let name = raw;
+  try {
+    name = decodeURIComponent(raw);
+  } catch {
+    // Not percent-encoded after all.
+  }
+  return name || basename(root);
 }
