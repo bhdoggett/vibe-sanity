@@ -1,5 +1,6 @@
 {
   "name": "vibe-sanity",
+  "description": "vibe-sanity: verify a finished change before it merges, with evidence for every check",
   "owner": {
     "name": "Ben Doggett"
   },
