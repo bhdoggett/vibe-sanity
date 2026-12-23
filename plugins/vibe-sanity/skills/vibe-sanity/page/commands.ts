@@ -155,6 +155,11 @@ function readState(dir: string, run?: Run): PageState {
 
 // ---------- init ----------
 
+/** Removes what a run whose run.json is gone left behind: its ticks and report are not the new run's. Evidence stays. */
+function dropLeftovers(dir: string): void {
+  for (const file of ["page-state.json", "report.md", "finished"]) rmSync(join(dir, file), { force: true });
+}
+
 /** Creates the run folder for the current branch and commit, and prints its path. */
 export async function cmdInit(args: Args): Promise<number> {
   const g = gitState(str(args, "repo") ?? process.cwd());
@@ -170,6 +175,7 @@ export async function cmdInit(args: Args): Promise<number> {
     return 0;
   }
   const title = str(args, "title") ?? `${g.branch} — verification`;
+  dropLeftovers(dir);
   writeRaw(dir, newRun({ title, branch: g.branch, commit: g.commit, dirty: g.dirty }));
   console.log(dir);
   if (g.dirty) console.error("Note: the tree has uncommitted changes; the report will say so.");
@@ -217,6 +223,7 @@ async function initRelease(args: Args, g: GitState): Promise<number> {
     const base = newRun({ title, branch: g.branch, commit: g.commit, dirty: g.dirty });
     ({ run, start } = buildRelease(base, dir, ref, sources, g.root));
     store.writeStart(name, start);
+    dropLeftovers(dir);
     writeRaw(dir, run);
   } catch (e) {
     if (existed) {

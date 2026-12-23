@@ -232,10 +232,10 @@ export async function servePage(opts: ServeOptions): Promise<{ how: ServeEnd; st
     if (!requestAllowed({ method: req.method ?? "", host: req.headers.host, origin: req.headers.origin, port })) {
       return void res.writeHead(403).end("forbidden");
     }
-    // 409, as for another checklist's server: the page says the server has stopped and keeps its ticks.
+    // 410: the page says the run is gone, not that serving it again would help.
     const stopIfGone = (): boolean => {
       if (!opts.gone?.()) return false;
-      res.writeHead(409).end("what this server served is gone");
+      res.writeHead(410).end("what this server served is gone");
       finish("gone");
       return true;
     };

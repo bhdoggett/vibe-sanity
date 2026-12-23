@@ -9,8 +9,9 @@
 import { existsSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
 import { type Args, beingServed, RUNS_DIR } from "./commands.ts";
-import { commitDate, gitState, latestTag, worktrees } from "./git.ts";
+import { gitState, latestTagCommit, worktrees } from "./git.ts";
 import { type HistoryStore, storeFor } from "./history.ts";
+import { mayComeAfter } from "./release.ts";
 import type { Run } from "./run.ts";
 
 const DAY = 86_400_000;
@@ -73,14 +74,12 @@ function oldRunFolders(runsDir: string, cutoff: number): { old: Folder[]; unread
 }
 
 /**
- * Old saved runs: not among the newest `keep`, not since the last tag (the
- * next release run starts from those), and not the source of a release run
+ * Old saved runs: not among the newest `keep`, not one the next release run
+ * may start from (by the rule `init --since <last tag>` uses), and not the source of a release run
  * that is recent or whose folder still exists in a worktree.
  */
 function oldSavedRuns(store: HistoryStore, root: string, keep: number, cutoff: number): Folder[] {
-  const tag = latestTag(root);
-  const tagged = tag ? Date.parse(commitDate(root, tag)) : NaN;
-  const before = Number.isNaN(tagged) ? cutoff : Math.min(cutoff, tagged);
+  const tag = latestTagCommit(root);
   const trees = worktrees(root);
   const needed = new Set<string>();
   for (const { name, start, written } of store.starts()) {
@@ -90,12 +89,12 @@ function oldSavedRuns(store: HistoryStore, root: string, keep: number, cutoff: n
   const all = store.list();
   return all
     .slice(0, Math.max(0, all.length - keep))
-    .filter((info) => !needed.has(info.name))
+    .filter((info) => !needed.has(info.name) && !(tag && mayComeAfter(root, info, tag)))
     .map((info) => {
       const dir = store.read(info.name)!.dir;
       return { name: info.name, dir, used: lastUsed(dir, info.created_at) };
     })
-    .filter((f) => f.used < before);
+    .filter((f) => f.used < cutoff);
 }
 
 /** A whole number of 0 or more, or null: a slip must never read as 0 and delete everything. */

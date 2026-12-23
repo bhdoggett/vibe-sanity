@@ -85,8 +85,8 @@ It refuses an invalid run and lists every problem. It logs
 `Serving … at http://127.0.0.1:<port>/`; give the person that URL and a
 one-line tally (N failed, M need a person, K passed). Their ticks, problems
 and notes save to `page-state.json` as they go, and `report.md` is rewritten
-on every change, from the run.json as it is then. A person's tick counts as
-evidence in the report; marks the page filled in from the verifier's
+on every change, from the run.json as it is then. A person's tick decides
+its check in the report; marks the page filled in from the verifier's
 statuses don't.
 
 A run keeps the same URL each time it is served (another port only when that

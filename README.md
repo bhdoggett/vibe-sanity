@@ -131,8 +131,9 @@ Runs with recordings take about 15 MB each, and nothing deletes them on its
 own. `cli.ts clean --dry-run` lists what can go, with sizes; without
 `--dry-run` it deletes. It takes run folders in this worktree and saved runs
 (see below) not used for 30 days (`--days`). It keeps each branch's newest
-run, a run being served, the 20 newest saved runs (`--keep`), saved runs since
-the last tag, and those an existing release run was started from.
+run, a run being served, the 20 newest saved runs (`--keep`), saved PR runs
+whose commit is not in the last tag (the next release may need them), and
+those an existing release run was started from.
 
 ## Release runs
 

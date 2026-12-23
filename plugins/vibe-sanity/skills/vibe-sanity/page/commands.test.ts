@@ -619,7 +619,7 @@ for (const [name, remake] of [["made again", true], ["deleted", false]] as const
       assert.equal((await s.put({ "lock-route": { done: true } })).status, 204);
       rmSync(dir, { recursive: true });
       if (remake) assert.equal(cli(repo, {}, "init", "--title", "Second try").code, 0);
-      assert.equal((await s.put({ "lock-route": { problem: true } })).status, 409, "the page keeps its unsaved changes");
+      assert.equal((await s.put({ "lock-route": { problem: true } })).status, 410, "the page keeps its unsaved changes");
       assert.equal(await s.exited, 1);
     } finally {
       s.stop();
@@ -641,4 +641,24 @@ test("serve keeps saving while run.json is mid-edit", async () => {
     s.stop();
     await s.exited;
   }
+});
+
+test("init in a folder whose run.json was deleted does not take over the old run's ticks", () => {
+  for (const since of [[], ["--since", "HEAD~1"]]) {
+    const { repo, dir } = setup();
+    for (const f of ["page-state.json", "report.md", "finished"]) writeFileSync(join(dir, f), JSON.stringify({ "lock-route": { done: true } }));
+    writeFileSync(join(dir, "evidence", "kept.txt"), "x");
+    rmSync(join(dir, "run.json"));
+    const r = cli(repo, {}, "init", ...since);
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual(readdirSync(dir).sort(), ["evidence", "run.json"]);
+    assert.ok(existsSync(join(dir, "evidence", "kept.txt")));
+  }
+});
+
+test("init on an existing run keeps its ticks", () => {
+  const { repo, dir } = setup();
+  writeFileSync(join(dir, "page-state.json"), "{}");
+  assert.equal(cli(repo, {}, "init").code, 0);
+  assert.ok(existsSync(join(dir, "page-state.json")));
 });

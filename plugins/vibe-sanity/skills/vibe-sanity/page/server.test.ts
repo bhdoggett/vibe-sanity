@@ -206,9 +206,15 @@ test("a served checklist that is gone stops the server at the next request, a pi
     const s = await start({ port: 0, timeoutMs: poke === "timeout" ? 300 : undefined, gone: () => gone, save: async () => void saves++ });
     gone = true;
     const before = saves;
-    if (poke === "ping") assert.equal((await fetch(new URL("ping", s.url))).status, 409);
-    if (poke === "finish") assert.equal((await s.finish()).status, 409);
+    if (poke === "ping") assert.equal((await fetch(new URL("ping", s.url))).status, 410);
+    if (poke === "finish") assert.equal((await s.finish()).status, 410);
     assert.equal((await s.ended).how, "gone", poke);
     assert.equal(saves, before, poke);
   }
+});
+
+test("a served page has its own words for a run that is gone, without the advice to serve it again", () => {
+  const html = renderHtml(list(), { served: true });
+  assert.match(html, /r\.status === 410/);
+  assert.match(html, /This run was removed or replaced by another one, so ticks on this page can no longer be saved\./);
 });

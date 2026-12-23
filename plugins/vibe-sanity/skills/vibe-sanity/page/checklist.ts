@@ -626,7 +626,13 @@ ${sections}
   const stoppedBanner = document.getElementById('server-stopped');
   const expiringBanner = document.getElementById('server-expiring');
   const stopped = () => { stoppedBanner.hidden = false; expiringBanner.hidden = true; };
+  // 410: the run's folder was removed or replaced. Serving it again would not bring these ticks back.
+  const checkGone = (r) => {
+    if (r.status === 410) stoppedBanner.textContent = 'This run was removed or replaced by another one, so ticks on this page can no longer be saved.';
+    return r;
+  };
   const ping = () => fetch('/ping')
+    .then(checkGone)
     .then((r) => (r.ok ? r.json() : Promise.reject(new Error('no server'))))
     .then((p) => {
       if (p.key !== SERVER_KEY) throw new Error('another checklist');
@@ -644,6 +650,7 @@ ${sections}
   const push = () => {
     const sent = changes;
     return fetch('/state', { method: 'PUT', headers: { 'content-type': 'application/json', 'x-vibe-sanity-key': SERVER_KEY }, body: JSON.stringify(state) })
+    .then(checkGone)
     .then((r) => {
       // 409: the server at this address serves another checklist now.
       if (r.status === 409 || !r.ok) throw new Error('not saved');

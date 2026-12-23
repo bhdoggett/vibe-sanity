@@ -68,6 +68,18 @@ async function hostPrs(root: string, since: string, range: string[], env: NodeJS
   };
 }
 
+/**
+ * Whether a saved run may be one a release run since `sinceSha` starts from:
+ * a PR run (never a release run) not already in that commit. Decided by
+ * ancestry: a PR verified before the since commit but merged after it still
+ * counts. Only when the run's commit is not in this repo does its date decide.
+ */
+export function mayComeAfter(root: string, info: SavedRunInfo, sinceSha: string): boolean {
+  if (info.release) return false;
+  if (commitExists(root, info.commit)) return !isAncestor(root, info.commit, sinceSha);
+  return time(info.created_at) >= time(commitDate(root, sinceSha));
+}
+
 /** The PRs merged in `since..head`, and the saved runs for them. */
 export async function findSources(
   root: string,
@@ -91,16 +103,9 @@ export async function findSources(
     if (!known(m.branch)) prs.push({ ...(m.number !== undefined ? { number: m.number } : {}), title: m.branch, branch: m.branch, sha: c.sha });
   }
 
-  // Saved PR runs (never release runs) not from before the since commit, so a
-  // reused branch name from before doesn't come in. Decided by ancestry: a PR
-  // verified before the since commit but merged after it still counts. Only
-  // when the snapshot's commit is not in this repo does its date decide.
-  const after = time(commitDate(root, sinceSha));
-  const saved = store.list().filter((i) => {
-    if (i.release) return false;
-    if (commitExists(root, i.commit)) return !isAncestor(root, i.commit, sinceSha);
-    return time(i.created_at) >= after;
-  });
+  // Not from before the since commit, so a reused branch name from before
+  // doesn't come in.
+  const saved = store.list().filter((i) => mayComeAfter(root, i, sinceSha));
 
   // Saved runs whose commit landed in the range as it is (a fast-forward).
   const ancestors: string[] = [];

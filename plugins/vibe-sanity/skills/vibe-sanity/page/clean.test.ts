@@ -147,3 +147,33 @@ test("clean refuses a bad or missing number, an unknown flag and a stray argumen
   }
   assert.ok(existsSync(join(s.runs, old)));
 });
+
+test("clean keeps the saved run of a PR verified before the last tag but not in it", () => {
+  const s = setup();
+  const commit = (days: number, msg: string) => {
+    git(s.repo, { GIT_COMMITTER_DATE: ago(days).toISOString() }, "commit", "-q", "--allow-empty", "-m", msg);
+    return git(s.repo, {}, "rev-parse", "HEAD");
+  };
+  const save = (branch: string, sha: string, days: number) => {
+    const src = mkdtempSync(join(tmpdir(), "vs-src-"));
+    const run = { ...newRun({ title: branch, branch, commit: sha, dirty: false }), created_at: ago(days).toISOString() };
+    writeFileSync(join(src, "run.json"), JSON.stringify(run));
+    s.store.save(src);
+    const name = runFolderName(branch, sha);
+    for (const f of ["run.json", "page-state.json"]) utimesSync(join(s.store.read(name)!.dir, f), ago(days), ago(days));
+    return name;
+  };
+  const inTag = commit(130, "shipped");
+  git(s.repo, {}, "checkout", "-q", "-b", "late");
+  const late = commit(120, "late work");
+  git(s.repo, {}, "checkout", "-q", "main");
+  commit(100, "release");
+  git(s.repo, {}, "tag", "v1");
+  // A file named like the tag must not make git's date lookup ambiguous.
+  writeFileSync(join(s.repo, "v1"), "x");
+  save("shipped", inTag, 129);
+  const needed = save("late", late, 119);
+  const newer = savedRun(s, "gone", 7, 90);
+  assert.equal(s.clean("--keep", "0").code, 0);
+  assert.deepEqual(s.saved(), [needed, newer].sort());
+});
