@@ -321,8 +321,9 @@ li.problem > .row label span { color: var(--ink); }
 li:hover > .row .actions, li.current > .row .actions, li:focus-within > .row .actions { opacity: 1; }
 @media (hover: none) { .actions { opacity: 1; } }
 .actions button { font-size: 12px; padding: 2px 8px; }
-/* On the current test each action names its key. */
-li.current > .row .actions button[data-key]::after {
+/* On the current test each action names its key. The space is kept on every
+   test (hidden), so a first click that makes a test current doesn't move its buttons. */
+.actions button[data-key]::after {
   content: attr(data-key);
   margin-left: 6px;
   font: 500 10px/1.4 var(--mono);
@@ -331,7 +332,10 @@ li.current > .row .actions button[data-key]::after {
   border-bottom-width: 2px;
   border-radius: 4px;
   padding: 0 4px;
+  visibility: hidden;
 }
+li.current > .row .actions button[data-key]::after { visibility: visible; }
+@media (hover: none) { .actions button[data-key]::after { display: none; } }
 li.problem > .row .problem-toggle { color: var(--on-accent); background: var(--problem); }
 li.skipped > .row .skip-toggle { color: var(--on-accent); background: var(--skipped); }
 li.problem > .row .problem-toggle::after, li.skipped > .row .skip-toggle::after { color: var(--on-accent) !important; border-color: transparent !important; }
@@ -466,6 +470,8 @@ li.flash > .row { animation: flash 1.6s ease-out; border-radius: 8px; }
   .dock { left: 0; right: 0; bottom: 0; transform: none; max-width: none; border-radius: 0; border-width: 1px 0 0; justify-content: flex-end; }
 }
 @media (hover: none) { .keys { display: none; } }
+/* A saved page has nothing to send: where the key hints hide too, the dock goes. */
+@media (max-width: 600px), (hover: none) { .dock.static { display: none; } }
 
 /* Served only: the first thing in the sticky header, so it pushes the title down and stays in view. */
 .banner {

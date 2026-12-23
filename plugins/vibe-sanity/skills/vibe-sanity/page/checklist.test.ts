@@ -385,3 +385,13 @@ test("renderHtml: the meta line sits above the title, escaped; none without one"
   assertStringIncludes(renderHtml(list), '<p class="meta">vibe-sanity<span aria-hidden="true"> / </span>PR 12<span aria-hidden="true"> / </span>&lt;b&gt;</p>');
   assertEquals(renderHtml(parseChecklist("# T\n## A\n- a\n")).includes('class="meta"'), false);
 });
+
+test("a saved page's dock is marked static and hides where its key hints do; key hints keep their space", () => {
+  const list = parseChecklist("# T\n## A\n- a\n");
+  assertStringIncludes(renderHtml(list), '<footer class="dock static">');
+  assertStringIncludes(renderHtml(list, { served: true }), '<footer class="dock">');
+  assertStringIncludes(renderHtml(list), "@media (max-width: 600px), (hover: none) { .dock.static { display: none; } }");
+  // Hidden, not absent, off the current test: a first click doesn't move the buttons under the pointer.
+  assert.match(renderHtml(list), /\.actions button\[data-key\]::after \{[^}]*visibility: hidden;/);
+  assertStringIncludes(renderHtml(list), "li.current > .row .actions button[data-key]::after { visibility: visible; }");
+});

@@ -530,7 +530,7 @@ ${renderItems(s.items, String(i), ctx)}
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${escapeHtml(list.repo ? `${list.title} · ${list.repo}` : list.title)}</title>
 <script>
-// A theme picked with the t key holds for every checklist; without one the page follows the system.
+// A theme picked with the t key holds for this page's address (a served checklist keeps its port); without one the page follows the system.
 try { const t = localStorage.getItem('vibe-sanity:theme'); if (t) document.documentElement.dataset.theme = t; } catch {}
 </script>
 <style>
@@ -569,7 +569,7 @@ ${intro}
 </div>
 ${sections}
 </main>
-<footer class="dock">
+<footer class="dock${served ? "" : " static"}">
   <span class="keys" aria-hidden="true">
     <span><kbd>j</kbd><kbd>k</kbd> move</span>
     <span><kbd>x</kbd> done</span>
