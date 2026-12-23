@@ -501,7 +501,7 @@ export function renderHtml(
   const served = !!opts.served;
   const ctx: RenderContext = {
     media: opts.media ?? fileUrl,
-    agent: opts.agent || "Claude",
+    agent: opts.agent || "Agent",
     copyFiles: opts.copyFiles ?? process.platform === "darwin",
   };
   const intro = [
@@ -541,8 +541,8 @@ ${PAGE_CSS}
 <header>
 ${served ? `<div class="banner banner-stopped" id="server-stopped" role="alert" hidden>The server has stopped. Your ticks and notes are kept in this browser. ${
   opts.restart
-    ? `Ask ${escapeHtml(opts.agent || "Claude")} to run <code id="restart-cmd">${escapeHtml(opts.restart)}</code> <button type="button" class="copy-cmd">copy</button> then reload this page to save them.`
-    : `Ask ${escapeHtml(opts.agent || "Claude")} to serve this checklist again, then reload this page to save them.`
+    ? `Ask ${escapeHtml(opts.agent || "Agent")} to run <code id="restart-cmd">${escapeHtml(opts.restart)}</code> <button type="button" class="copy-cmd">copy</button> then reload this page to save them.`
+    : `Ask ${escapeHtml(opts.agent || "Agent")} to serve this checklist again, then reload this page to save them.`
 }</div>
 <div class="banner banner-expiring" id="server-expiring" role="status" hidden></div>` : ""}
   <div class="head">

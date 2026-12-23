@@ -104,7 +104,7 @@ test("results attach to the one item they match", () => {
   ]);
   const html = renderHtml(list);
   assertStringIncludes(html, 'data-agent="pass"');
-  assertStringIncludes(html, "Claude: pass</span> via HTTP &lt;ok&gt;");
+  assertStringIncludes(html, "Agent: pass</span> via HTTP &lt;ok&gt;");
   assertStringIncludes(html, 'data-agent="fail"');
 });
 
@@ -214,7 +214,7 @@ test("renderHtml: every test has a problem button; only the served page saves to
   assertStringIncludes(file, "const SERVED = false;");
   assertEquals(file.includes('id="finish"'), false);
   assertStringIncludes(served, "const SERVED = true;");
-  assertStringIncludes(served, "Send to Claude<kbd");
+  assertStringIncludes(served, "Send to Agent<kbd");
   assertStringIncludes(renderHtml(list, { served: true, agent: "Codex" }), "Send to Codex<kbd");
 });
 
@@ -239,7 +239,7 @@ test("needs_human and blocked are statuses with their own badges, starting untic
   ]);
   const html = renderHtml(list);
   assertStringIncludes(html, '<span class="badge">Needs a person</span>');
-  assertStringIncludes(html, '<div class="agent agent-blocked"><span class="badge">Claude: blocked</span>');
+  assertStringIncludes(html, '<div class="agent agent-blocked"><span class="badge">Agent: blocked</span>');
   assertEquals(summarize(list, {}).counts, { done: 0, problem: 0, skipped: 0, open: 2 });
 });
 
@@ -331,7 +331,7 @@ test("renderHtml served: a heartbeat, the stopped and stopping banners, and unsa
   const served = renderHtml(list, { served: true });
   assertStringIncludes(served, "fetch('/ping')");
   assertStringIncludes(served, "20000");
-  assertStringIncludes(served, "The server has stopped. Your ticks and notes are kept in this browser. Ask Claude to serve this checklist again, then reload this page to save them.");
+  assertStringIncludes(served, "The server has stopped. Your ticks and notes are kept in this browser. Ask Agent to serve this checklist again, then reload this page to save them.");
   assertStringIncludes(served, "The server stops at ' + ");
   assertStringIncludes(served, "' unless something changes on this page.");
   assertStringIncludes(served, "KEY + ':unsaved'");
