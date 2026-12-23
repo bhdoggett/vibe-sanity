@@ -62,6 +62,7 @@ import {
 } from "./commands.ts";
 import { cmdShare } from "./share.ts";
 import { gitStateOrNone, pageContext } from "./git.ts";
+import { openPrNumber } from "./prhost.ts";
 import { openInBrowser, restartCommand, servePage } from "./server.ts";
 
 const VALUED = ["results", "port", "agent", "output", "timeout-hours", "title", "repo", "note", "item", "kind", "summary", "path", "text", "origin", "pr", "id", "section", "surface", "since"];
@@ -106,7 +107,8 @@ async function loadChecklist(source: string): Promise<Checklist> {
   }
   // The repo the checklist sits in, else the one the command runs from (a checklist in /tmp).
   const beside = gitStateOrNone(dirname(resolve(source)));
-  list.meta = pageContext(beside.commit === "0000000" ? gitStateOrNone(process.cwd()) : beside);
+  const g = beside.commit === "0000000" ? gitStateOrNone(process.cwd()) : beside;
+  list.meta = pageContext(g, g.commit === "0000000" ? null : await openPrNumber(g.root, g.branch));
   return list;
 }
 

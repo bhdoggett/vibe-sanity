@@ -1,6 +1,8 @@
-// Asks the repo's PR host which PRs were merged since a date.
-// The Bitbucket token is only ever sent in an Authorization header from fetch.
+// Asks the repo's PR host which PRs were merged since a date, and which PR is
+// open for a branch. The Bitbucket token is only ever sent in an Authorization
+// header from fetch.
 import { spawnSync } from "node:child_process";
+import { originUrl } from "./git.ts";
 
 export interface MergedPr {
   number: number;
@@ -11,6 +13,8 @@ export interface MergedPr {
 export interface PrHost {
   name: "GitHub" | "Bitbucket";
   mergedPrs(sinceIso: string): Promise<MergedPr[]>;
+  /** The number of the open PR from this branch, or null when there is none. */
+  openPr(branch: string): Promise<number | null>;
 }
 export type HostRef = { kind: "github" } | { kind: "bitbucket"; workspace: string; repo: string };
 export interface BitbucketCreds {
@@ -69,8 +73,25 @@ function bitbucketHost(ref: { workspace: string; repo: string }, creds: Bitbucke
   const api = (env.VIBE_SANITY_BITBUCKET_API || "https://api.bitbucket.org/2.0").replace(/\/+$/, "");
   const auth = `Basic ${Buffer.from(`${creds.email}:${creds.token}`).toString("base64")}`;
   const timeout = hostTimeout(env, 30_000);
+  const repoApi = `${api}/repositories/${encodeURIComponent(ref.workspace)}/${encodeURIComponent(ref.repo)}`;
   return {
     name: "Bitbucket",
+    async openPr(branch) {
+      // BBQL string: a quote or backslash in the branch name is escaped.
+      const q = encodeURIComponent(`source.branch.name="${branch.replace(/["\\]/g, "\\$&")}"`);
+      const res = await fetch(`${repoApi}/pullrequests?state=OPEN&pagelen=1&q=${q}`, {
+        headers: { Authorization: auth, Accept: "application/json" },
+        redirect: "error",
+        signal: AbortSignal.timeout(hostTimeout(env, OPEN_PR_TIMEOUT)),
+      });
+      if (!res.ok) {
+        await res.body?.cancel().catch(() => {});
+        throw new Error(`Bitbucket: ${res.status}`);
+      }
+      const body = (await res.json()) as { values?: { id?: unknown }[] };
+      const id = body.values?.[0]?.id;
+      return typeof id === "number" && Number.isInteger(id) && id > 0 ? id : null;
+    },
     async mergedPrs(sinceIso) {
       const q = encodeURIComponent(`updated_on>="${sinceIso}"`);
       let next: string | undefined =
@@ -122,6 +143,17 @@ function bitbucketHost(ref: { workspace: string; repo: string }, creds: Bitbucke
 function githubHost(env: NodeJS.ProcessEnv, root: string): PrHost {
   return {
     name: "GitHub",
+    async openPr(branch) {
+      // Open PRs only: a branch name reused after a merge must not name the old PR.
+      const r = spawnSync(env.VIBE_SANITY_GH ?? "gh", ["pr", "list", "--head", branch, "--state", "open", "--json", "number", "--limit", "1"], {
+        cwd: root,
+        encoding: "utf8",
+        timeout: hostTimeout(env, OPEN_PR_TIMEOUT),
+      });
+      if (r.error || r.status !== 0) throw new Error("GitHub: gh failed");
+      const n = (JSON.parse(r.stdout || "[]") as { number?: unknown }[])[0]?.number;
+      return typeof n === "number" && Number.isInteger(n) && n > 0 ? n : null;
+    },
     async mergedPrs(sinceIso) {
       const args = [
         "pr", "list", "--state", "merged",
@@ -158,6 +190,26 @@ export function hostFor(ref: HostRef, env: NodeJS.ProcessEnv, root: string): PrH
   const creds = bitbucketCreds(env);
   if ("missing" in creds) return { unavailable: `Bitbucket: no credentials (looked for ${creds.missing.join("; ")})` };
   return bitbucketHost(ref, creds, env);
+}
+
+/** How long the page waits for its PR lookup: it runs before the page is served. */
+const OPEN_PR_TIMEOUT = 5000;
+
+/**
+ * The open PR for a branch, on GitHub (through gh) or Bitbucket Cloud (with
+ * its credentials). An origin that is neither is tried with gh, which knows
+ * GitHub Enterprise hosts. Null when there is no PR, the host can't be asked,
+ * or it doesn't answer in time: the page then names the branch.
+ */
+export async function openPrNumber(root: string, branch: string, env: NodeJS.ProcessEnv = process.env): Promise<number | null> {
+  if (!branch || branch === "detached" || branch === "none") return null;
+  const host = hostFor(detectHost(originUrl(root)) ?? { kind: "github" }, env, root);
+  if ("unavailable" in host) return null;
+  try {
+    return await host.openPr(branch);
+  } catch {
+    return null;
+  }
 }
 
 export function matchPrs(

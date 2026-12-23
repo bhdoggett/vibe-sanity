@@ -5,7 +5,8 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { bitbucketCreds, detectHost, hostFor, matchPrs } from "./prhost.ts";
+import { spawnSync } from "node:child_process";
+import { bitbucketCreds, detectHost, hostFor, matchPrs, openPrNumber } from "./prhost.ts";
 
 test("detectHost reads Bitbucket, GitHub and others", () => {
   const bb = { kind: "bitbucket", workspace: "acme", repo: "app" };
@@ -278,4 +279,63 @@ test("gh runs in the repo root, not the current folder", async () => {
   assert.ok("mergedPrs" in h);
   await h.mergedPrs("2026-12-01T00:00:00Z");
   assert.deepEqual(gh.argv(), [root]);
+});
+
+const bbEnv = (base: string) => ({ VIBE_SANITY_BITBUCKET_API: base, VIBE_SANITY_BITBUCKET_EMAIL: "me@x.io", VIBE_SANITY_BITBUCKET_TOKEN: "sekret" });
+
+test("Bitbucket finds the open PR for a branch, with the branch name quoted safely", async () => {
+  const seen: URL[] = [];
+  await withServer(
+    (req, res, base) => {
+      const url = new URL(req.url ?? "", base);
+      seen.push(url);
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ values: url.searchParams.get("q")?.includes("feat/lock") ? [{ id: 42 }] : [] }));
+    },
+    async (base) => {
+      const h = hostFor(bbRef, bbEnv(base), tmpdir());
+      assert.ok("openPr" in h);
+      assert.equal(await h.openPr("feat/lock"), 42);
+      assert.equal(await h.openPr('odd"name\\x'), null);
+      assert.equal(seen[0].pathname, "/repositories/acme/app/pullrequests");
+      assert.equal(seen[0].searchParams.get("state"), "OPEN");
+      assert.equal(seen[0].searchParams.get("q"), 'source.branch.name="feat/lock"');
+      assert.equal(seen[1].searchParams.get("q"), 'source.branch.name="odd\\"name\\\\x"');
+    },
+  );
+});
+
+function repoWithOrigin(url: string): string {
+  const dir = mkdtempSync(join(tmpdir(), "vs-pr-"));
+  for (const args of [["init", "-q"], ["remote", "add", "origin", url]]) spawnSync("git", args, { cwd: dir });
+  return dir;
+}
+
+test("openPrNumber asks Bitbucket for a Bitbucket origin, and gives null without credentials or on errors", async () => {
+  const dir = repoWithOrigin("git@bitbucket.org:acme/app.git");
+  await withServer(
+    (req, res) => {
+      if (req.url?.includes("broken")) { res.statusCode = 500; res.end(); return; }
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ values: [{ id: 9 }] }));
+    },
+    async (base) => {
+      assert.equal(await openPrNumber(dir, "feat/lock", bbEnv(base)), 9);
+      assert.equal(await openPrNumber(dir, "broken", bbEnv(base)), null);
+      assert.equal(await openPrNumber(dir, "detached", bbEnv(base)), null);
+    },
+  );
+  assert.equal(await openPrNumber(dir, "feat/lock", { VIBE_SANITY_NO_KEYCHAIN: "1" }), null);
+});
+
+test("openPrNumber asks gh for open PRs only on GitHub and other origins", async () => {
+  const gh = fakeGh(`#!/bin/sh\nfor a in "$@"; do echo "$a" >> "$ARGV"; done\necho '[{"number":7}]'\n`);
+  assert.equal(await openPrNumber(repoWithOrigin("git@github.com:o/r.git"), "feat/lock", { VIBE_SANITY_GH: gh.bin }), 7);
+  const argv = gh.argv();
+  assert.deepEqual(argv.slice(0, 7), ["pr", "list", "--head", "feat/lock", "--state", "open", "--json"]);
+  // GitHub Enterprise and other hosts: gh may know them.
+  assert.equal(await openPrNumber(repoWithOrigin("git@ghe.example.com:o/r.git"), "b", { VIBE_SANITY_GH: gh.bin }), 7);
+  const none = fakeGh(`#!/bin/sh\necho '[]'\n`);
+  assert.equal(await openPrNumber(repoWithOrigin("git@github.com:o/r.git"), "b", { VIBE_SANITY_GH: none.bin }), null);
+  assert.equal(await openPrNumber(repoWithOrigin("git@github.com:o/r.git"), "b", { VIBE_SANITY_GH: "/nonexistent/gh" }), null);
 });
