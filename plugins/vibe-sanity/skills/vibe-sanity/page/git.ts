@@ -65,6 +65,17 @@ export function commitsInRange(root: string, from: string, to: string): string[]
   return gitLines(root, "rev-list", `${from}..${to}`) ?? [];
 }
 
+/** The nearest tag at or behind HEAD, or null when there is none. */
+export function latestTag(root: string): string | null {
+  return git(root, "describe", "--tags", "--abbrev=0", "HEAD") || null;
+}
+
+/** The folders of every worktree of this repo, or null when git can't say. */
+export function worktrees(root: string): string[] | null {
+  const lines = gitLines(root, "worktree", "list", "--porcelain");
+  return lines && lines.filter((l) => l.startsWith("worktree ")).map((l) => l.slice("worktree ".length));
+}
+
 /** ISO committer date of a commit. */
 export function commitDate(root: string, sha: string): string {
   return git(root, "log", "-1", "--format=%cI", sha) ?? "";

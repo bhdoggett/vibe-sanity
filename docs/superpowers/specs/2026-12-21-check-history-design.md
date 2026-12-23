@@ -294,6 +294,10 @@ looser.
 
 ### A person's tick
 
+> Superseded on 2026-12-23: ticks no longer carry. An agent can write
+> `page-state.json`, so a carried tick could count as a person's decision that
+> no person made. The person ticks again in the release run.
+
 A check a person ticked done on the page, with nothing under its paths
 changed since, carries over as ticked.
 

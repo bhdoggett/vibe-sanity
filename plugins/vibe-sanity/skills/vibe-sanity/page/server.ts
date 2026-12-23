@@ -116,6 +116,12 @@ export interface ServeOptions {
   initial: PageState;
   /** Called on every change, and once more at the end with finished set. */
   save: (state: PageState, finished: boolean) => Promise<void>;
+  /**
+   * Whether what this server serves no longer exists (its run folder was
+   * removed or replaced). Asked before every answer and every save; once true,
+   * the server stops and saves nothing more.
+   */
+  gone?: () => boolean;
   /** A fixed port. Without one, the checklist's preferred port, or any free one when that is taken. */
   port?: number;
   open?: boolean;
@@ -179,12 +185,14 @@ async function listen(server: Server, port: number, fallback: boolean): Promise<
   });
 }
 
+export type ServeEnd = "done" | "timeout" | "gone";
+
 /**
- * Serves until Done, or until no request has come for the timeout; resolves
- * with how it ended and the final state. The page's heartbeat (`/ping`) does
+ * Serves until Done, until no request has come for the timeout, or until what
+ * it serves is gone; resolves with how it ended and the final state. The page's heartbeat (`/ping`) does
  * not count as a request, so an open tab alone does not keep it running.
  */
-export async function servePage(opts: ServeOptions): Promise<{ how: "done" | "timeout"; state: PageState }> {
+export async function servePage(opts: ServeOptions): Promise<{ how: ServeEnd; state: PageState }> {
   // A page from http:// may not load file:// images, so the server hands out
   // the recordings itself, and only the ones the checklist names.
   let recordings: string[] = [];
@@ -201,8 +209,8 @@ export async function servePage(opts: ServeOptions): Promise<{ how: "done" | "ti
   build(opts.list);
   let state = opts.initial;
 
-  let finish!: (how: "done" | "timeout") => void;
-  const ended = new Promise<"done" | "timeout">((done) => (finish = done));
+  let finish!: (how: ServeEnd) => void;
+  const ended = new Promise<ServeEnd>((done) => (finish = done));
   const timeoutMs = opts.timeoutMs ?? (opts.timeoutHours ?? 12) * 3_600_000;
   let expiresAt = 0;
   let timer: NodeJS.Timeout | undefined;
@@ -224,6 +232,14 @@ export async function servePage(opts: ServeOptions): Promise<{ how: "done" | "ti
     if (!requestAllowed({ method: req.method ?? "", host: req.headers.host, origin: req.headers.origin, port })) {
       return void res.writeHead(403).end("forbidden");
     }
+    // 409, as for another checklist's server: the page says the server has stopped and keeps its ticks.
+    const stopIfGone = (): boolean => {
+      if (!opts.gone?.()) return false;
+      res.writeHead(409).end("what this server served is gone");
+      finish("gone");
+      return true;
+    };
+    if (stopIfGone()) return;
     const path = new URL(req.url ?? "/", "http://localhost").pathname;
     if (req.method === "GET" && path === "/ping") {
       return void res.writeHead(200, { "content-type": "application/json" })
@@ -249,6 +265,8 @@ export async function servePage(opts: ServeOptions): Promise<{ how: "done" | "ti
       if (sent !== undefined && sent !== id) return void res.writeHead(409).end("this server serves another checklist");
       const next = parsePageState(await readBody(req));
       if (!next) return void res.writeHead(400).end("bad state");
+      // Again: it may have gone while the body came in.
+      if (stopIfGone()) return;
       state = next;
       await opts.save(state, false);
       return void res.writeHead(204).end();
@@ -281,7 +299,7 @@ export async function servePage(opts: ServeOptions): Promise<{ how: "done" | "ti
   const address = server.address();
   if (typeof address === "object" && address) port = address.port;
   const url = `http://127.0.0.1:${port}/`;
-  await opts.save(state, false);
+  if (!opts.gone?.()) await opts.save(state, false);
   opts.onListen?.(url);
   console.log(`Serving ${opts.list.title} at ${url}`);
   if (!fixed && preferred !== 0 && port !== preferred) {
@@ -290,9 +308,10 @@ export async function servePage(opts: ServeOptions): Promise<{ how: "done" | "ti
   for (const line of opts.banner ?? []) console.log(line);
   if (opts.open !== false) openInBrowser(url);
 
-  const how = await ended;
+  let how = await ended;
   clearTimeout(timer);
-  await opts.save(state, how === "done");
+  if (opts.gone?.()) how = "gone";
+  if (how !== "gone") await opts.save(state, how === "done");
   server.close();
   server.closeAllConnections();
   return { how, state };

@@ -120,9 +120,10 @@ $CLI init --since <ref> --title "<title>"
 ```
 
 (`<ref>` is a tag, branch or commit.) Checks that passed on an earlier PR and
-whose files haven't changed come in already passed, as "carried over"; the
-rest come in without a status. Then follow the normal flow above. Give the
-reviewer the diff `<ref>..HEAD` and tell it to follow the "Release run"
+whose files haven't changed come in with that result, as "carried over"; so do
+checks covered by tests. The rest come in without a status, and so does
+anything only a person ticked: they tick it again for the release. Then
+follow the normal flow above. Give the reviewer the diff `<ref>..HEAD` and tell it to follow the "Release run"
 section of `$SKILL/roles/reviewer.md`. The verifier runs every item without a
 status, as always. Commit before `validate`: a carried check with uncommitted
 changes under its paths is refused.
@@ -169,6 +170,7 @@ $CLI report   <run>
 $CLI render   <run> [--output <html>]                 a static page, no saving back
 $CLI history  save <run>                              copy a run into this repo's saved history
 $CLI history  list                                    the saved runs for this repo
+$CLI clean    [--days 30] [--keep 20] [--dry-run]     delete old runs and saved runs; only when asked
 $CLI share    <run> [--dry-run] [--upload-evidence [--public]] [--pr <n>]
 ```
 

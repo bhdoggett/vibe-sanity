@@ -49,7 +49,7 @@ export interface AgentResult {
   video?: string;
   /** Badge text for a check carried over from an earlier run. */
   carried?: string;
-  /** Starts ticked: a carried pass or a person's carried tick. */
+  /** Starts ticked: a carried pass. */
   startDone?: boolean;
 }
 

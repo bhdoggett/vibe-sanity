@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -606,5 +606,39 @@ test("a live server for another run at serving.json's URL is not taken for this 
   } finally {
     await fetch(new URL("finish", foreignUrl), { method: "POST", headers: { origin: foreignUrl.replace(/\/$/, "") } });
     await foreign;
+  }
+});
+
+// ---- a run folder replaced while it is served ----
+
+for (const [name, remake] of [["made again", true], ["deleted", false]] as const) {
+  test(`serve stops without writing anything when its run folder is ${name}`, async () => {
+    const { repo, dir } = setup();
+    const s = await startServe(repo, dir, "--port", "0");
+    try {
+      assert.equal((await s.put({ "lock-route": { done: true } })).status, 204);
+      rmSync(dir, { recursive: true });
+      if (remake) assert.equal(cli(repo, {}, "init", "--title", "Second try").code, 0);
+      assert.equal((await s.put({ "lock-route": { problem: true } })).status, 409, "the page keeps its unsaved changes");
+      assert.equal(await s.exited, 1);
+    } finally {
+      s.stop();
+    }
+    assert.match(s.io.err, /its run folder was removed or replaced by another run; nothing more was saved/);
+    assert.equal(existsSync(dir), remake);
+    if (remake) assert.deepEqual(readdirSync(dir).sort(), ["evidence", "run.json"]);
+  });
+}
+
+test("serve keeps saving while run.json is mid-edit", async () => {
+  const { repo, dir } = setup();
+  const s = await startServe(repo, dir, "--port", "0");
+  try {
+    writeFileSync(join(dir, "run.json"), '{ "schema_version": 1,');
+    assert.equal((await s.put({ "lock-route": { done: true } })).status, 204);
+    assert.deepEqual(JSON.parse(readFileSync(join(dir, "page-state.json"), "utf8")), { "lock-route": { done: true } });
+  } finally {
+    s.stop();
+    await s.exited;
   }
 });

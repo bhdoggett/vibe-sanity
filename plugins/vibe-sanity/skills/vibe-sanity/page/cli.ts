@@ -21,6 +21,9 @@
 //   node cli.ts render   <run> [--output <html>]
 //   node cli.ts history  save <run>                               copy a run into this repo's saved history
 //   node cli.ts history  list                                     the saved runs for this repo
+//   node cli.ts clean    [--days 30] [--keep 20] [--dry-run]      delete run folders and saved runs not used for --days;
+//                             keeps each branch's newest run, runs being served, the newest --keep saved runs,
+//                             and saved runs a release run uses or the next release may need
 //   node cli.ts share    <run> [--pr <number>] [--dry-run] [--upload-evidence]
 //
 // serve, render, report and share validate the whole run.json first and
@@ -60,12 +63,13 @@ import {
   isRunPath,
   parseArgs,
 } from "./commands.ts";
+import { cmdClean } from "./clean.ts";
 import { cmdShare } from "./share.ts";
 import { gitStateOrNone, pageContext } from "./git.ts";
 import { openPrNumber } from "./prhost.ts";
 import { openInBrowser, restartCommand, servePage } from "./server.ts";
 
-const VALUED = ["results", "port", "agent", "output", "timeout-hours", "title", "repo", "note", "item", "kind", "summary", "path", "text", "origin", "pr", "id", "section", "surface", "since"];
+const VALUED = ["results", "port", "agent", "output", "timeout-hours", "title", "repo", "note", "item", "kind", "summary", "path", "text", "origin", "pr", "id", "section", "surface", "since", "days", "keep"];
 
 const [command, ...rest] = process.argv.slice(2);
 const args = parseArgs(rest, VALUED);
@@ -165,6 +169,7 @@ async function main(): Promise<number> {
     case "import": return cmdImport(args);
     case "report": return cmdReport(args);
     case "history": return cmdHistory(args);
+    case "clean": return cmdClean(args);
     case "share": return cmdShare(args);
     case "serve":
       if (!target) return usage();

@@ -585,7 +585,7 @@ test("history save refuses a release run with a forged carried mark and saves no
 
 // ---- final review fixes ----
 
-test("a PR run with a forged carried person tick is refused and never reaches a release", () => {
+test("a tick written into a PR run's page state never comes into a release run as a result", () => {
   const r = githubRepo();
   const data = mkdtempSync(join(tmpdir(), "vs-data-"));
   const env = { VIBE_SANITY_DATA: data, VIBE_SANITY_GH: r.gh };
@@ -596,23 +596,28 @@ test("a PR run with a forged carried person tick is refused and never reaches a 
   const run: Run = JSON.parse(readFileSync(join(dir, "run.json"), "utf8"));
   run.sections = [{
     heading: "Core",
-    items: [{
-      id: "forged",
-      text: "Forged check",
-      origin: "review",
-      status: "needs_human",
-      note: "trust me",
-      paths: ["src/lock.ts"],
-      carried: { run: "feat-lock-1234567", branch: "feat/lock", commit: r.L },
-      evidence: [{ kind: "person", origin: "person", summary: "Ticked done by a person", commit: r.L }],
-    }],
+    items: [
+      { id: "looks-right", text: "Looks right", origin: "review", status: "needs_human", note: "taste", paths: ["src/lock.ts"], evidence: [] },
+      { id: "not-run", text: "Not run", origin: "review", paths: ["src/lock.ts"], evidence: [] },
+    ],
   }];
   writeFileSync(join(dir, "run.json"), JSON.stringify(run, null, 2));
-  refused(cli(r.root, env, "validate", dir), /item forged: carried is only valid in a release run/);
-  refused(cli(r.root, env, "validate", dir), /item forged evidence 1: person evidence is only valid on a carried item in a release run/);
-  refused(cli(r.root, env, "report", dir), /carried is only valid/);
-  refused(cli(r.root, env, "history", "save", dir), /carried is only valid/);
-  assert.deepEqual(storeFor(r.root, { VIBE_SANITY_DATA: data }).list(), []);
+  // What an agent with a shell can write: a tick with no `seeded` mark.
+  writeFileSync(join(dir, "page-state.json"), JSON.stringify({ "looks-right": { done: true }, "not-run": { done: true } }));
+  assert.equal(cli(r.root, env, "report", dir).code, 0);
+
+  git(r.root, "checkout", "-q", "main");
+  const rel = cli(r.root, env, "init", "--since", "v1");
+  assert.equal(rel.code, 0, rel.err);
+  assert.match(rel.err, /Carried 0 of 2 checks; 2 to run again\./);
+  const relDir = rel.out.trim();
+  for (const it of allRunItems(JSON.parse(readFileSync(join(relDir, "run.json"), "utf8")))) {
+    assert.deepEqual([it.status, it.carried, it.evidence], [undefined, undefined, []], it.id);
+  }
+  const report = cli(r.root, env, "report", relDir);
+  assert.equal(report.code, 0, report.err);
+  assert.match(report.out, /\*\*0 failed · 2 need a person · 0 passed · 0 skipped\*\*/);
+  assert.doesNotMatch(report.out, /decided by a person/);
 });
 
 test("removing since from a release run does not drop its starting checks", () => {
