@@ -5,11 +5,39 @@
  */
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { connect } from "node:net";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { spawn, spawnSync } from "node:child_process";
-import { extname } from "node:path";
+import { dirname, extname, join } from "node:path";
 import { type Checklist, keyId, mediaPaths, mediaRoute, type PageState, parsePageState, renderHtml } from "./checklist.ts";
 import { requestAllowed } from "./guard.ts";
+import { dataRoot } from "./history.ts";
+
+export type Theme = "dark" | "light";
+
+/** The theme picked with the t key, kept for every served checklist; null follows the system. */
+export function readTheme(file: string): Theme | null {
+  try {
+    const t = JSON.parse(readFileSync(file, "utf8"))?.theme;
+    return t === "dark" || t === "light" ? t : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeTheme(file: string, theme: Theme | null): void {
+  let prefs: Record<string, unknown> = {};
+  try {
+    const raw = JSON.parse(readFileSync(file, "utf8"));
+    if (raw && typeof raw === "object" && !Array.isArray(raw)) prefs = raw;
+  } catch {
+    // None yet, or unreadable: start again.
+  }
+  if (theme) prefs.theme = theme;
+  else delete prefs.theme;
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, JSON.stringify(prefs, null, 2) + "\n");
+}
 
 /** A shell word: as is when it is plain, else single-quoted. */
 export function shellWord(s: string): string {
@@ -101,6 +129,8 @@ export interface ServeOptions {
   restart?: string;
   /** Called with the URL once the server is listening. */
   onListen?: (url: string) => void;
+  /** Where the picked theme is kept. Default: prefs.json in the data folder, shared by every served checklist. */
+  prefsFile?: string;
 }
 
 /**
@@ -159,9 +189,14 @@ export async function servePage(opts: ServeOptions): Promise<{ how: "done" | "ti
   // the recordings itself, and only the ones the checklist names.
   let recordings: string[] = [];
   let html = "";
-  const build = (list: Checklist) => {
+  let list = opts.list;
+  const prefsFile = opts.prefsFile ?? join(dataRoot(), "prefs.json");
+  // The theme goes into the page itself, so it shows from the first paint.
+  let theme = readTheme(prefsFile);
+  const build = (next: Checklist) => {
+    list = next;
     recordings = mediaPaths(list);
-    html = renderHtml(list, { served: true, agent: opts.agent, restart: opts.restart, media: (p) => mediaRoute(recordings, p) });
+    html = renderHtml(list, { served: true, agent: opts.agent, restart: opts.restart, theme, media: (p) => mediaRoute(recordings, p) });
   };
   build(opts.list);
   let state = opts.initial;
@@ -197,7 +232,12 @@ export async function servePage(opts: ServeOptions): Promise<{ how: "done" | "ti
     active();
     if (req.method === "GET" && path === "/") {
       const fresh = opts.reload?.();
-      if (fresh) build(fresh);
+      // Another checklist's page may have picked a theme since.
+      const picked = readTheme(prefsFile);
+      if (fresh || picked !== theme) {
+        theme = picked;
+        build(fresh ?? list);
+      }
       return void res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(html);
     }
     if (path === "/state" && req.method === "GET") {
@@ -211,6 +251,16 @@ export async function servePage(opts: ServeOptions): Promise<{ how: "done" | "ti
       if (!next) return void res.writeHead(400).end("bad state");
       state = next;
       await opts.save(state, false);
+      return void res.writeHead(204).end();
+    }
+    if (path === "/theme" && req.method === "PUT") {
+      const sent = req.headers["x-vibe-sanity-key"];
+      if (sent !== undefined && sent !== id) return void res.writeHead(409).end("this server serves another checklist");
+      const t = (await readBody(req) as { theme?: unknown } | null)?.theme;
+      if (t !== null && t !== "dark" && t !== "light") return void res.writeHead(400).end("bad theme");
+      writeTheme(prefsFile, t);
+      theme = t;
+      build(list);
       return void res.writeHead(204).end();
     }
     if (path === "/finish" && req.method === "POST") {

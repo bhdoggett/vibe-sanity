@@ -2,7 +2,10 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { connect, createServer } from "node:net";
 import { type Checklist, keyId, renderHtml } from "./checklist.ts";
-import { preferredPort, servePage, shellWord } from "./server.ts";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { preferredPort, readTheme, servePage, shellWord } from "./server.ts";
 
 const list = (key?: string, home?: string): Checklist => ({
   title: "Server test",
@@ -13,7 +16,7 @@ const list = (key?: string, home?: string): Checklist => ({
 });
 
 /** Starts servePage in this process; resolves with its URL and how it ends. */
-async function start(opts: { key?: string; home?: string; port?: number; timeoutMs?: number }) {
+async function start(opts: { key?: string; home?: string; port?: number; timeoutMs?: number; prefsFile?: string }) {
   let ready!: (url: string) => void;
   const listening = new Promise<string>((r) => (ready = r));
   const ended = servePage({
@@ -25,6 +28,7 @@ async function start(opts: { key?: string; home?: string; port?: number; timeout
     timeoutMs: opts.timeoutMs,
     save: async () => {},
     onListen: ready,
+    prefsFile: opts.prefsFile ?? join(mkdtempSync(join(tmpdir(), "vs-prefs-")), "prefs.json"),
   });
   const url = await listening;
   const origin = url.replace(/\/$/, "");
@@ -152,4 +156,44 @@ test("the stopped banner shows the restart command, escaped, with a copy button"
   const html = renderHtml({ title: "T", intro: [], sections: [] }, { served: true, agent: "Claude", restart: "node /x/cli.ts serve '/a <b>'" });
   assert.match(html, /Ask Claude to run <code id="restart-cmd">node \/x\/cli\.ts serve '\/a &lt;b&gt;'<\/code> <button type="button" class="copy-cmd">copy<\/button> then reload this page/);
   assert.doesNotMatch(renderHtml({ title: "T", intro: [], sections: [] }, { served: true }), /id="restart-cmd"/);
+});
+
+test("a theme picked on one served checklist shows on every other, from the first paint", async () => {
+  const prefsFile = join(mkdtempSync(join(tmpdir(), "vs-prefs-")), "prefs.json");
+  writeFileSync(prefsFile, JSON.stringify({ other: 1 }));
+  const a = await start({ key: "/a", port: 0, prefsFile });
+  const b = await start({ key: "/b", port: 0, prefsFile });
+  const put = (s: typeof a, body: unknown, key = keyId("/" + (s === a ? "a" : "b"))) =>
+    fetch(new URL("theme", s.url), { method: "PUT", headers: { origin: s.origin, "content-type": "application/json", "x-vibe-sanity-key": key }, body: JSON.stringify(body) });
+  const page = async (s: typeof a) => (await fetch(s.url, { headers: { origin: s.origin } })).text();
+  try {
+    assert.match(await page(b), /<html lang="en">/);
+    assert.equal((await put(a, { theme: "dark" })).status, 204);
+    assert.deepEqual(JSON.parse(readFileSync(prefsFile, "utf8")), { other: 1, theme: "dark" });
+    assert.match(await page(a), /<html lang="en" data-theme="dark">/);
+    assert.match(await page(b), /<html lang="en" data-theme="dark">/);
+    // Back to the system: the pick is dropped, other prefs stay.
+    assert.equal((await put(b, { theme: null })).status, 204);
+    assert.equal(readTheme(prefsFile), null);
+    assert.deepEqual(JSON.parse(readFileSync(prefsFile, "utf8")), { other: 1 });
+    assert.match(await page(a), /<html lang="en">/);
+    // Only dark, light or none; and only from this checklist's own page.
+    assert.equal((await put(a, { theme: "blue" })).status, 400);
+    assert.equal((await put(a, { theme: "dark" }, "someone-else")).status, 409);
+    assert.equal(readTheme(prefsFile), null);
+  } finally {
+    await a.finish();
+    await b.finish();
+    await Promise.all([a.ended, b.ended]);
+  }
+});
+
+test("a served page takes its theme from the server; a saved page keeps it in the browser", () => {
+  const served = renderHtml(list(), { served: true, theme: "light" });
+  assert.match(served, /<html lang="en" data-theme="light">/);
+  assert.ok(!served.includes("localStorage.getItem('vibe-sanity:theme')"));
+  assert.ok(served.includes("fetch('/theme', { method: 'PUT'"));
+  const saved = renderHtml(list(), { theme: "light" });
+  assert.match(saved, /<html lang="en">/);
+  assert.ok(saved.includes("localStorage.getItem('vibe-sanity:theme')"));
 });

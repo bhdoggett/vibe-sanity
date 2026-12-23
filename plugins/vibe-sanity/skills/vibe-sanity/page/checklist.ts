@@ -496,7 +496,7 @@ function renderRetired(items: { text: string; reason: string }[]): string {
  */
 export function renderHtml(
   list: Checklist,
-  opts: { served?: boolean; media?: MediaUrl; agent?: string; copyFiles?: boolean; restart?: string } = {},
+  opts: { served?: boolean; theme?: "dark" | "light" | null; media?: MediaUrl; agent?: string; copyFiles?: boolean; restart?: string } = {},
 ): string {
   const served = !!opts.served;
   const ctx: RenderContext = {
@@ -524,16 +524,20 @@ ${renderItems(s.items, String(i), ctx)}
   const agent = escapeHtml(ctx.agent);
 
   return `<!DOCTYPE html>
-<html lang="en">
+<html lang="en"${served && opts.theme ? ` data-theme="${opts.theme}"` : ""}>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${escapeHtml(list.repo ? `${list.title} · ${list.repo}` : list.title)}</title>
-<script>
-// A theme picked with the t key holds for this page's address (a served checklist keeps its port); without one the page follows the system.
+${
+    served
+      ? ""
+      : `<script>
+// A theme picked with the t key; without one the page follows the system. Served, the server keeps it for every checklist and puts it on <html>.
 try { const t = localStorage.getItem('vibe-sanity:theme'); if (t) document.documentElement.dataset.theme = t; } catch {}
 </script>
-<style>
+`
+  }<style>
 ${PAGE_CSS}
 </style>
 </head>
@@ -1054,8 +1058,13 @@ ${sections}
         const sysDark = matchMedia('(prefers-color-scheme: dark)').matches;
         const dark = root.dataset.theme ? root.dataset.theme === 'dark' : sysDark;
         const next = dark ? 'light' : 'dark';
-        if ((next === 'dark') === sysDark) { delete root.dataset.theme; localStorage.removeItem('vibe-sanity:theme'); }
-        else { root.dataset.theme = next; localStorage.setItem('vibe-sanity:theme', next); }
+        const pick = (next === 'dark') === sysDark ? null : next;
+        if (pick) root.dataset.theme = pick; else delete root.dataset.theme;
+        // Served, the server keeps it for every checklist; a saved page keeps it in this browser.
+        if (SERVED) {
+          fetch('/theme', { method: 'PUT', headers: { 'content-type': 'application/json', 'x-vibe-sanity-key': SERVER_KEY }, body: JSON.stringify({ theme: pick }) }).catch(() => {});
+        } else if (pick) localStorage.setItem('vibe-sanity:theme', pick);
+        else localStorage.removeItem('vibe-sanity:theme');
       },
       Escape: () => setCurrent(null),
     };
