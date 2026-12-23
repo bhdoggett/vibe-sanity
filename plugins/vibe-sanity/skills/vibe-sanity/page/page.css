@@ -167,7 +167,28 @@ h1 {
 
 .tools { display: flex; gap: 2px; align-items: center; flex-wrap: wrap; margin: 2px -9px 0; }
 .tools .spacer { flex: 1; }
-.toggle[aria-pressed=true] { color: var(--ink); background: var(--soft); }
+/* A filter that is on: tinted in its status colour, with how many tests it hides. */
+#hide-done { --tone: var(--done); }
+#hide-skipped { --tone: var(--skipped); }
+.toggle[aria-pressed=true] {
+  color: var(--tone);
+  background: color-mix(in srgb, var(--tone) 14%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tone) 55%, transparent);
+  font-weight: 600;
+}
+.toggle[aria-pressed=true]:hover { background: color-mix(in srgb, var(--tone) 22%, transparent); color: var(--tone); }
+.hidden-count:empty { display: none; }
+.hidden-count {
+  display: inline-block;
+  min-width: 18px;
+  margin-left: 6px;
+  padding: 0 5px;
+  border-radius: 9px;
+  background: var(--tone);
+  color: var(--on-accent);
+  font: 600 11px/16px var(--mono);
+  text-align: center;
+}
 
 main { max-width: 860px; margin: 0 auto; padding: 22px 24px 120px; }
 .intro p { margin: 0 0 8px; color: var(--muted); max-width: 70ch; }

@@ -554,8 +554,8 @@ ${served ? `<div class="banner banner-stopped" id="server-stopped" role="alert" 
     <div class="strip" id="progress" role="group" aria-label="Progress: one block per test, select one to go to it"></div>
     <div class="strip-label" id="strip-label"></div>
     <div class="tools">
-      <button type="button" class="toggle" id="hide-done" aria-pressed="false">Hide completed</button>
-      <button type="button" class="toggle" id="hide-skipped" aria-pressed="false">Hide skipped</button>
+      <button type="button" class="toggle" id="hide-done" aria-pressed="false">Hide completed<span class="hidden-count"></span></button>
+      <button type="button" class="toggle" id="hide-skipped" aria-pressed="false">Hide skipped<span class="hidden-count"></span></button>
       <button type="button" id="fold-all">Collapse all</button>
       <span class="spacer"></span>
       <button type="button" id="copy">Copy results</button>
@@ -802,6 +802,13 @@ ${sections}
     tally.push([open, 'to go']);
     document.getElementById('summary').innerHTML = tally
       .map(([n, what]) => '<span><b>' + n + '</b> ' + what + '</span>').join('');
+    // A filter that is on says how many tests it hides, so hidden work is never a surprise.
+    for (const kind of ['done', 'skipped']) {
+      const n = hiding[kind] ? items.filter((li) => li.classList.contains(kind) && li.classList.contains('gone')).length : 0;
+      const badge = hideButtons[kind].querySelector('.hidden-count');
+      badge.textContent = hiding[kind] ? String(n) : '';
+      badge.title = hiding[kind] ? n + ' hidden' : '';
+    }
   }
 
   for (const li of items) {

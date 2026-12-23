@@ -87,6 +87,10 @@ test("html has one checkbox per test, none per step, and stable ids", () => {
   assertStringIncludes(html, 'id="hide-done" aria-pressed="false"');
   assertStringIncludes(html, 'id="hide-skipped" aria-pressed="false"');
   assertEquals(html.match(/class="skip-toggle"/g)?.length, 4);
+  // A filter that is on is tinted and counts what it hides.
+  assertStringIncludes(html, 'Hide completed<span class="hidden-count"></span>');
+  assertStringIncludes(html, "badge.textContent = hiding[kind] ? String(n) : '';");
+  assertStringIncludes(html, "#hide-skipped { --tone: var(--skipped); }");
   assertStringIncludes(html, 'data-id="0.1"');
   assertEquals(html.includes('data-id="0.1.0"'), false);
   assertStringIncludes(html, "<title>PR 12 manual tests</title>");
