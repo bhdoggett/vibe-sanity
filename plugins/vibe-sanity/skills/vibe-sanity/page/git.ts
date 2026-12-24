@@ -82,35 +82,62 @@ function patchText(root: string, from: string, to: string, paths: string[]): str
   return r.stdout.replace(/^index .*\n/gm, "").replace(/^@@ .*$/gm, "@@");
 }
 
+/** What merging `tip` into `into` would do; "unknown" on a git error or a git without `merge-tree --write-tree` (before 2.38). */
+function mergeEffect(root: string, into: string, tip: string): "nothing" | "changes" | "conflict" | "unknown" {
+  const r = spawnSync("git", ["merge-tree", "--write-tree", "--no-messages", into, tip], { cwd: root, encoding: "utf8" });
+  if (r.status === 1) return "conflict";
+  if (r.status !== 0) return "unknown";
+  return r.stdout.trim() === git(root, "rev-parse", `${into}^{tree}`) ? "nothing" : "changes";
+}
+
+/** A patch's text per file. */
+const perFile = (patch: string) => patch.split(/^(?=diff --git )/m).filter(Boolean);
+
 /**
  * Whether the work on a branch up to `tip` is in `target` under other commits:
  * squashed into one, or rebased. False when that can't be shown, for example
- * when a conflict changed the patch on the way in.
+ * when a conflict changed the patch on the way in, or it was reverted since.
  */
 export function landedAsCopy(root: string, tip: string, target: string): boolean {
   const base = git(root, "merge-base", tip, target);
   if (!base) return false;
+  // Still something to merge: it never landed, or was taken out again.
+  const now = mergeEffect(root, target, tip);
+  if (now === "changes" || now === "unknown") return false;
   const names = git(root, "diff-tree", "-r", "-z", "--name-only", "--no-renames", base, tip);
   const paths = names?.split("\0").filter(Boolean) ?? [];
   const whole = paths.length ? patchText(root, base, tip, paths) : null;
-  if (!whole) return false;
+  const undo = paths.length ? patchText(root, tip, base, paths) : null;
+  if (!whole || !undo) return false;
   // Only since the branch began: the same change from before it may have been reverted.
   const onTarget = gitLines(root, "--literal-pathspecs", "rev-list", "--first-parent", `${base}..${target}`, "--", ...paths) ?? [];
-  const landed = new Set<string>();
+  const undone = new Set(perFile(undo));
+  /** Each patch on the target, with the newest commit that has it. */
+  const landed = new Map<string, string>();
   for (const sha of onTarget) {
     const patch = patchText(root, `${sha}^1`, sha, paths);
-    if (patch === whole) return true;
-    if (patch) landed.add(patch);
+    if (patch === null) return false;
+    // Later edits to the same lines make the merge above a conflict, which hides a revert.
+    if (now === "conflict" && perFile(patch).some((p) => undone.has(p))) return false;
+    if (!landed.has(patch)) landed.set(patch, sha);
   }
+  // The same patch can also fit elsewhere in the file: only when merging the
+  // branch right after it does nothing is it this work.
+  const at = landed.get(whole);
+  if (at && mergeEffect(root, at, tip) === "nothing") return true;
   // Rebased: every commit is there by itself. A merge on the branch may hold
   // changes of its own, so then only the whole patch counts.
-  const commits = gitLines(root, "rev-list", "--parents", `${base}..${tip}`) ?? [];
-  return commits.length > 0 && commits.every((line) => {
+  const copies = new Set<string>();
+  for (const line of gitLines(root, "rev-list", "--parents", `${base}..${tip}`) ?? []) {
     const [sha, ...parents] = line.split(" ");
-    if (parents.length !== 1) return false;
-    const patch = patchText(root, parents[0], sha, paths);
-    return patch === "" || (patch !== null && landed.has(patch));
-  });
+    const patch = parents.length === 1 ? patchText(root, parents[0], sha, paths) : null;
+    if (patch === "") continue;
+    const copy = patch === null ? undefined : landed.get(patch);
+    if (!copy) return false;
+    copies.add(copy);
+  }
+  const last = onTarget.find((sha) => copies.has(sha)); // newest first
+  return last !== undefined && mergeEffect(root, last, tip) === "nothing";
 }
 
 /** The tips of the local and remote branches named `branch`. */

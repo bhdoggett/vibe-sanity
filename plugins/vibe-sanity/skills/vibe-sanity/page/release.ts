@@ -72,19 +72,19 @@ async function hostPrs(root: string, since: string, range: string[], env: NodeJS
  * Whether a saved run may be one a release run since `sinceSha` starts from:
  * a PR run (never a release run) not already in that commit. Decided by
  * ancestry: a PR verified before the since commit but merged after it still
- * counts. A squash or rebase merge leaves the run's commit out of that
- * history, so its changes are looked for there too, also as they were at later
- * commits of the branch: fixes are often made after the run began. Only when
- * the run's commit is not in this repo does its date decide.
+ * counts. A squash or rebase merge leaves the run's commits out of that
+ * history, so their changes are looked for there too. All the commits the run
+ * was checked at must be in, by themselves or as part of a later commit of the
+ * branch: work often goes on after the run began. Only when the run's commit
+ * is not in this repo does its date decide.
  */
 export function mayComeAfter(root: string, info: SavedRunInfo, sinceSha: string): boolean {
   if (info.release) return false;
-  if (commitExists(root, info.commit)) {
-    if (isAncestor(root, info.commit, sinceSha)) return false;
-    const later = [...info.checked_at, ...branchTips(root, info.branch)].filter((sha) => isAncestor(root, info.commit, sha));
-    return ![...new Set([info.commit, ...later])].some((sha) => landedAsCopy(root, sha, sinceSha));
-  }
-  return time(info.created_at) >= time(commitDate(root, sinceSha));
+  if (!commitExists(root, info.commit)) return time(info.created_at) >= time(commitDate(root, sinceSha));
+  const open = [...new Set([info.commit, ...info.checked_at])].filter((sha) => commitExists(root, sha) && !isAncestor(root, sha, sinceSha));
+  if (open.length === 0) return false;
+  const landed = [...new Set([...open, ...branchTips(root, info.branch)])].filter((sha) => landedAsCopy(root, sha, sinceSha));
+  return !open.every((sha) => landed.some((tip) => isAncestor(root, sha, tip)));
 }
 
 /** The PRs merged in `since..head`, and the saved runs for them. */

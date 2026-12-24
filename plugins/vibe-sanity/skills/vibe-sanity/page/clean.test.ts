@@ -300,3 +300,51 @@ test("clean keeps the saved run of a PR whose binary file differs from the one i
   assert.equal(s.clean("--keep", "0").code, 0);
   assert.deepEqual(s.saved(), [icon]);
 });
+
+test("clean keeps the saved run of a squash-merged PR that was reverted before the last tag", () => {
+  for (const after of ["nothing", "same lines edited"]) {
+    const s = shipping();
+    s.g("checkout", "-q", "-b", "feat");
+    const feat = s.save("feat", s.commit("a.txt", s.edit([30, "feature"]), "one"));
+    s.squash("feat");
+    s.g("revert", "--no-edit", "HEAD");
+    if (after !== "nothing") s.commit("a.txt", s.edit([30, "something else"]), "edit");
+    s.g("tag", "v1");
+    assert.equal(s.clean("--keep", "0").code, 0);
+    assert.deepEqual(s.saved(), [feat], after);
+  }
+});
+
+test("clean keeps the saved run of a PR whose edit is in the tag only at another place in the file", () => {
+  for (const after of ["nothing", "the PR's place edited"]) {
+    const s = shipping();
+    const block = (name: string, n: number) => `${name}:\n  a: 1\n  b: 2\n  c: 3\n  retries: ${n}\n  d: 4\n  e: 5\n  f: 6\n`;
+    s.commit("c.yml", block("web", 0) + block("api", 0), "config");
+    s.g("checkout", "-q", "-b", "api");
+    const api = s.save("api", s.commit("c.yml", block("web", 0) + block("api", 3), "api"));
+    s.g("checkout", "-q", "main");
+    s.commit("c.yml", block("web", 3) + block("api", 0), "web");
+    if (after !== "nothing") s.commit("c.yml", block("web", 3) + block("api", 7), "api otherwise");
+    s.g("tag", "v1");
+    assert.equal(s.clean("--keep", "0").code, 0);
+    assert.deepEqual(s.saved(), [api], after);
+  }
+});
+
+test("clean keeps a run whose first commit is in the last tag but whose later checks are not", () => {
+  for (const how of ["--squash", "--no-ff"]) {
+    const s = shipping();
+    s.g("checkout", "-q", "-b", "feat");
+    const began = s.commit("a.txt", s.edit([30, "feature"]), "one");
+    s.g("checkout", "-q", "main");
+    s.commit("c.txt", "c\n", "other work");
+    s.g("merge", "-q", how, "feat");
+    if (how === "--squash") s.g("commit", "-q", "-m", "feat (#1)");
+    s.g("tag", "v1");
+    s.g("checkout", "-q", "feat");
+    const feat = s.save("feat", began, s.commit("b.txt", "more\n", "two"));
+    s.g("checkout", "-q", "main");
+    assert.equal(s.clean("--keep", "0").code, 0);
+    assert.deepEqual(s.saved(), [feat], how);
+  }
+});
