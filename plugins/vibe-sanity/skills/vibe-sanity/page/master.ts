@@ -181,19 +181,33 @@ function strMap(v: unknown): Record<string, string> {
 }
 
 export function readLinks(env: NodeJS.ProcessEnv = process.env): LinkFile {
+  const file = join(configDir(env), "masters.json");
+  let text: string;
   try {
-    const raw = JSON.parse(readFileSync(join(configDir(env), "masters.json"), "utf8"));
-    return { masters: strMap(isObj(raw) ? raw.masters : undefined), checkouts: strMap(isObj(raw) ? raw.checkouts : undefined) };
-  } catch {
-    return { masters: {}, checkouts: {} };
+    text = readFileSync(file, "utf8");
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return { masters: {}, checkouts: {} };
+    throw new Error(`cannot read the link file ${file}: ${(e as Error).message}`);
   }
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch (e) {
+    throw new Error(`the link file ${file} is not valid JSON: ${(e as Error).message}`);
+  }
+  if (!isObj(raw) || (raw.masters !== undefined && !isObj(raw.masters)) || (raw.checkouts !== undefined && !isObj(raw.checkouts)))
+    throw new Error(`the link file ${file} must be an object with "masters" and "checkouts" objects`);
+  return { masters: strMap(raw.masters), checkouts: strMap(raw.checkouts) };
 }
 
 export function writeLinks(l: LinkFile, env: NodeJS.ProcessEnv = process.env): void {
   const dir = configDir(env);
   mkdirSync(dir, { recursive: true });
   const sorted = (r: Record<string, string>) => Object.fromEntries(Object.entries(r).sort(([a], [b]) => (a < b ? -1 : 1)));
-  writeFileSync(join(dir, "masters.json"), `${JSON.stringify({ masters: sorted(l.masters), checkouts: sorted(l.checkouts) }, null, 2)}\n`);
+  const file = join(dir, "masters.json");
+  const tmp = `${file}.tmp`;
+  writeFileSync(tmp, `${JSON.stringify({ masters: sorted(l.masters), checkouts: sorted(l.checkouts) }, null, 2)}\n`);
+  renameSync(tmp, file);
 }
 
 /** `--master` path, else the file at the repo root, else the local link for the repo's origin, else null. */

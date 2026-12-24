@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { MASTER_FILE, findMaster, normalizeRemote, readMaster, repoNameFor, validateMaster, writeLinks, writeMaster } from "./master.ts";
+import { MASTER_FILE, findMaster, normalizeRemote, readMaster, repoNameFor, validateMaster, readLinks, writeLinks, writeMaster } from "./master.ts";
 import type { MasterFile } from "./master.ts";
 
 const EXAMPLE = {
@@ -131,4 +131,23 @@ test("repoNameFor", () => {
   const solo = { ...m, repos: [{ name: "app" }] };
   assert.equal(repoNameFor(solo, repo("https://github.com/any/thing")), "app");
   assert.equal(repoNameFor(solo, repo()), "app");
+});
+
+test("findMaster finds an https link from an ssh checkout", () => {
+  const env = { VIBE_SANITY_CONFIG: tmp() };
+  const linked = join(tmp(), "linked.json");
+  writeLinks({ masters: { [normalizeRemote("https://github.com/a/b")]: linked }, checkouts: {} }, env);
+  assert.equal(findMaster(repo("git@github.com:a/b.git"), { env }), linked);
+});
+
+test("readLinks: missing file is empty, a corrupt or misshapen one throws", () => {
+  const dir = tmp();
+  const env = { VIBE_SANITY_CONFIG: dir };
+  assert.deepEqual(readLinks(env), { masters: {}, checkouts: {} });
+  writeFileSync(join(dir, "masters.json"), "{not json");
+  assert.throws(() => readLinks(env), /masters\.json.*not valid JSON/);
+  writeFileSync(join(dir, "masters.json"), "[]");
+  assert.throws(() => readLinks(env), /masters\.json.*must be an object/);
+  writeFileSync(join(dir, "masters.json"), JSON.stringify({ masters: "x" }));
+  assert.throws(() => readLinks(env), /must be an object/);
 });
