@@ -43,12 +43,15 @@ export const RUNS_DIR = ".vibe-sanity/runs";
 export interface Args {
   positional: string[];
   flags: Record<string, string | true>;
+  /** Every value of each valued flag, in order (`flags` keeps the last). */
+  all: Record<string, string[]>;
   /** Everything after a bare `--`. */
   rest: string[];
 }
 
-export function parseArgs(argv: string[], valued: string[]): Args {
-  const out: Args = { positional: [], flags: {}, rest: [] };
+/** `optional` flags take the next token only when it does not start with `--`; else they are `true`. */
+export function parseArgs(argv: string[], valued: string[], optional: string[] = []): Args {
+  const out: Args = { positional: [], flags: {}, all: {}, rest: [] };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--") {
@@ -57,8 +60,18 @@ export function parseArgs(argv: string[], valued: string[]): Args {
     }
     if (a.startsWith("--")) {
       const name = a.slice(2);
-      if (valued.includes(name)) out.flags[name] = argv[++i] ?? "";
-      else out.flags[name] = true;
+      if (valued.includes(name)) {
+        const v = argv[++i] ?? "";
+        out.flags[name] = v;
+        (out.all[name] ??= []).push(v);
+      } else if (optional.includes(name)) {
+        const next = argv[i + 1];
+        if (next !== undefined && !next.startsWith("--")) {
+          out.flags[name] = next;
+          (out.all[name] ??= []).push(next);
+          i++;
+        } else out.flags[name] = true;
+      } else out.flags[name] = true;
     } else out.positional.push(a);
   }
   return out;
