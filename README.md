@@ -134,8 +134,9 @@ own. `cli.ts clean --dry-run` lists what can go, with sizes; without
 run, a run being served, the 20 newest saved runs (`--keep`), saved PR runs
 whose work is not in the last tag (the next release may need them), and
 those an existing release run was started from. Work that was squashed or
-rebased on the way in is recognised by its changes. When they can't be matched
-(a conflict changed them, say, or git is older than 2.38), the run stays.
+rebased on the way in is recognised by its changes. When that can't be told
+for sure (the same lines were edited again later, or git is older than 2.38),
+the run stays.
 
 ## Release runs
 

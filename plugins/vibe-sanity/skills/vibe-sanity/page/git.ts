@@ -66,78 +66,19 @@ export function commitsInRange(root: string, from: string, to: string): string[]
 }
 
 /**
- * What changes between two commits under `paths` (all files when empty), as
- * text that is the same wherever the change was applied: no line numbers and
- * no blob ids. "" when nothing changes, null when git can't say.
+ * Whether the work on a branch up to `tip` is in `target`, whatever commits
+ * brought it there (a squash, a rebase): merging the branch would change
+ * nothing. False when that can't be shown: later edits to the same lines make
+ * the merge a conflict, which looks the same as work that was taken out again.
+ * False too with a git without `merge-tree --write-tree` (before 2.38).
  */
-function patchText(root: string, from: string, to: string, paths: string[]): string | null {
-  // Bytes as latin1: files that aren't UTF-8 must not come out alike.
-  const r = spawnSync(
-    "git",
-    ["--literal-pathspecs", "diff-tree", "-p", "--binary", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", from, to, "--", ...paths],
-    { cwd: root, encoding: "latin1", maxBuffer: 256 * 1024 * 1024 },
-  );
-  if (r.status !== 0) return null;
-  // Lines of the files themselves start with " ", "+" or "-", so these are only git's own.
-  return r.stdout.replace(/^index .*\n/gm, "").replace(/^@@ .*$/gm, "@@");
-}
-
-/** What merging `tip` into `into` would do; "unknown" on a git error or a git without `merge-tree --write-tree` (before 2.38). */
-function mergeEffect(root: string, into: string, tip: string): "nothing" | "changes" | "conflict" | "unknown" {
-  const r = spawnSync("git", ["merge-tree", "--write-tree", "--no-messages", into, tip], { cwd: root, encoding: "utf8" });
-  if (r.status === 1) return "conflict";
-  if (r.status !== 0) return "unknown";
-  return r.stdout.trim() === git(root, "rev-parse", `${into}^{tree}`) ? "nothing" : "changes";
-}
-
-/** A patch's text per file. */
-const perFile = (patch: string) => patch.split(/^(?=diff --git )/m).filter(Boolean);
-
-/**
- * Whether the work on a branch up to `tip` is in `target` under other commits:
- * squashed into one, or rebased. False when that can't be shown, for example
- * when a conflict changed the patch on the way in, or it was reverted since.
- */
-export function landedAsCopy(root: string, tip: string, target: string): boolean {
+export function workIsIn(root: string, tip: string, target: string): boolean {
   const base = git(root, "merge-base", tip, target);
-  if (!base) return false;
-  // Still something to merge: it never landed, or was taken out again.
-  const now = mergeEffect(root, target, tip);
-  if (now === "changes" || now === "unknown") return false;
-  const names = git(root, "diff-tree", "-r", "-z", "--name-only", "--no-renames", base, tip);
-  const paths = names?.split("\0").filter(Boolean) ?? [];
-  const whole = paths.length ? patchText(root, base, tip, paths) : null;
-  const undo = paths.length ? patchText(root, tip, base, paths) : null;
-  if (!whole || !undo) return false;
-  // Only since the branch began: the same change from before it may have been reverted.
-  const onTarget = gitLines(root, "--literal-pathspecs", "rev-list", "--first-parent", `${base}..${target}`, "--", ...paths) ?? [];
-  const undone = new Set(perFile(undo));
-  /** Each patch on the target, with the newest commit that has it. */
-  const landed = new Map<string, string>();
-  for (const sha of onTarget) {
-    const patch = patchText(root, `${sha}^1`, sha, paths);
-    if (patch === null) return false;
-    // Later edits to the same lines make the merge above a conflict, which hides a revert.
-    if (now === "conflict" && perFile(patch).some((p) => undone.has(p))) return false;
-    if (!landed.has(patch)) landed.set(patch, sha);
-  }
-  // The same patch can also fit elsewhere in the file: only when merging the
-  // branch right after it does nothing is it this work.
-  const at = landed.get(whole);
-  if (at && mergeEffect(root, at, tip) === "nothing") return true;
-  // Rebased: every commit is there by itself. A merge on the branch may hold
-  // changes of its own, so then only the whole patch counts.
-  const copies = new Set<string>();
-  for (const line of gitLines(root, "rev-list", "--parents", `${base}..${tip}`) ?? []) {
-    const [sha, ...parents] = line.split(" ");
-    const patch = parents.length === 1 ? patchText(root, parents[0], sha, paths) : null;
-    if (patch === "") continue;
-    const copy = patch === null ? undefined : landed.get(patch);
-    if (!copy) return false;
-    copies.add(copy);
-  }
-  const last = onTarget.find((sha) => copies.has(sha)); // newest first
-  return last !== undefined && mergeEffect(root, last, tip) === "nothing";
+  const tree = (commit: string) => git(root, "rev-parse", `${commit}^{tree}`);
+  // A branch that changes nothing says nothing about whether it shipped.
+  if (!base || tree(base) === tree(tip)) return false;
+  const merged = git(root, "merge-tree", "--write-tree", "--no-messages", target, tip);
+  return merged !== null && merged === tree(target);
 }
 
 /** The tips of the local and remote branches named `branch`. */

@@ -225,7 +225,7 @@ test("clean deletes the saved run of a squash-merged PR that is in the last tag"
   const base = s.g("show", "main:a.txt");
   s.commit("a.txt", `top\n${base}\n`, "other work");
   s.squash("feat");
-  s.commit("a.txt", "rewritten since\n", "later");
+  s.commit("a.txt", s.g("show", "main:a.txt").replace("line 5", "later") + "\n", "later");
   s.g("tag", "v1");
   assert.equal(s.clean("--keep", "0").code, 0);
   assert.deepEqual(s.saved(), []);
@@ -347,4 +347,16 @@ test("clean keeps a run whose first commit is in the last tag but whose later ch
     assert.equal(s.clean("--keep", "0").code, 0);
     assert.deepEqual(s.saved(), [feat], how);
   }
+});
+
+test("clean keeps the saved run of a PR taken out again by hand before the last tag", () => {
+  const s = shipping();
+  s.g("checkout", "-q", "-b", "feat");
+  const feat = s.save("feat", s.commit("a.txt", s.edit([30, "feature"]), "one"));
+  s.squash("feat");
+  s.commit("a.txt", s.edit([31, "next to it"]), "edit");
+  s.commit("a.txt", s.edit([30, "line 30"], [32, "and another edit"]), "take it out by hand");
+  s.g("tag", "v1");
+  assert.equal(s.clean("--keep", "0").code, 0);
+  assert.deepEqual(s.saved(), [feat]);
 });

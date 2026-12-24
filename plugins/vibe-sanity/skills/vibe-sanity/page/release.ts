@@ -6,7 +6,7 @@
 import { copyFileSync, existsSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { carryDecision, newestResult } from "./carry.ts";
-import { branchTips, commitDate, commitExists, commitsInRange, isAncestor, landedAsCopy, mergeMessages, originUrl, pathsDirty } from "./git.ts";
+import { branchTips, commitDate, commitExists, commitsInRange, isAncestor, mergeMessages, originUrl, pathsDirty, workIsIn } from "./git.ts";
 import type { HistoryStore, ReleaseStart, SavedRunInfo, StartCheck } from "./history.ts";
 import { detectHost, hostFor, matchPrs } from "./prhost.ts";
 import { allRunItems, insideRun, sha256File } from "./run.ts";
@@ -73,7 +73,7 @@ async function hostPrs(root: string, since: string, range: string[], env: NodeJS
  * a PR run (never a release run) not already in that commit. Decided by
  * ancestry: a PR verified before the since commit but merged after it still
  * counts. A squash or rebase merge leaves the run's commits out of that
- * history, so their changes are looked for there too. All the commits the run
+ * history, so then the changes themselves decide. All the commits the run
  * was checked at must be in, by themselves or as part of a later commit of the
  * branch: work often goes on after the run began. Only when the run's commit
  * is not in this repo does its date decide.
@@ -83,7 +83,7 @@ export function mayComeAfter(root: string, info: SavedRunInfo, sinceSha: string)
   if (!commitExists(root, info.commit)) return time(info.created_at) >= time(commitDate(root, sinceSha));
   const open = [...new Set([info.commit, ...info.checked_at])].filter((sha) => commitExists(root, sha) && !isAncestor(root, sha, sinceSha));
   if (open.length === 0) return false;
-  const landed = [...new Set([...open, ...branchTips(root, info.branch)])].filter((sha) => landedAsCopy(root, sha, sinceSha));
+  const landed = [...new Set([...open, ...branchTips(root, info.branch)])].filter((sha) => workIsIn(root, sha, sinceSha));
   return !open.every((sha) => landed.some((tip) => isAncestor(root, sha, tip)));
 }
 
