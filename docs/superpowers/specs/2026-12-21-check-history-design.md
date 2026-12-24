@@ -194,7 +194,8 @@ runs for them:
 4. A saved run whose commit is already in `<ref>` (an ancestor of it) is
    skipped, so an old run from a reused branch name (`fix-typo`, `deps`)
    doesn't come in. A PR verified before `<ref>` but merged after it still
-   comes in. Only when the run's commit no longer exists locally (a deleted,
+   comes in. A squashed or rebased branch counts as in `<ref>` when its
+   changes are found there. Only when the run's commit no longer exists locally (a deleted,
    squash-merged branch) does the date decide: runs created before `<ref>`'s
    commit date are skipped.
 5. **Release runs are never used as a source**, only PR runs (a run without

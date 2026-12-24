@@ -6,7 +6,7 @@
 import { copyFileSync, existsSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { carryDecision, newestResult } from "./carry.ts";
-import { commitDate, commitExists, commitsInRange, isAncestor, mergeMessages, originUrl, pathsDirty } from "./git.ts";
+import { branchTips, commitDate, commitExists, commitsInRange, isAncestor, landedAsCopy, mergeMessages, originUrl, pathsDirty } from "./git.ts";
 import type { HistoryStore, ReleaseStart, SavedRunInfo, StartCheck } from "./history.ts";
 import { detectHost, hostFor, matchPrs } from "./prhost.ts";
 import { allRunItems, insideRun, sha256File } from "./run.ts";
@@ -72,11 +72,18 @@ async function hostPrs(root: string, since: string, range: string[], env: NodeJS
  * Whether a saved run may be one a release run since `sinceSha` starts from:
  * a PR run (never a release run) not already in that commit. Decided by
  * ancestry: a PR verified before the since commit but merged after it still
- * counts. Only when the run's commit is not in this repo does its date decide.
+ * counts. A squash or rebase merge leaves the run's commit out of that
+ * history, so its changes are looked for there too, also as they were at later
+ * commits of the branch: fixes are often made after the run began. Only when
+ * the run's commit is not in this repo does its date decide.
  */
 export function mayComeAfter(root: string, info: SavedRunInfo, sinceSha: string): boolean {
   if (info.release) return false;
-  if (commitExists(root, info.commit)) return !isAncestor(root, info.commit, sinceSha);
+  if (commitExists(root, info.commit)) {
+    if (isAncestor(root, info.commit, sinceSha)) return false;
+    const later = [...info.checked_at, ...branchTips(root, info.branch)].filter((sha) => isAncestor(root, info.commit, sha));
+    return ![...new Set([info.commit, ...later])].some((sha) => landedAsCopy(root, sha, sinceSha));
+  }
   return time(info.created_at) >= time(commitDate(root, sinceSha));
 }
 

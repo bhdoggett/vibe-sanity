@@ -689,3 +689,25 @@ test("init --since that can't write its start leaves no run behind, and can be r
   assert.equal(again.code, 0, again.err);
   assert.equal(cli(r.root, env, "validate", again.out.trim()).code, 0);
 });
+
+test("findSources leaves out the run of a squash-merged PR already in the since commit when its branch name is reused", async () => {
+  const root = mkdtempSync(join(tmpdir(), "vs-rel-"));
+  git(root, "init", "-q", "-b", "main");
+  commitFile(root, "README", "readme\n");
+  const store = newStore();
+  const ship = (file: string) => {
+    git(root, "checkout", "-q", "-B", "deps");
+    const tip = commitFile(root, file, "x\n");
+    const name = saveSnapshot(store, snapRun("deps", tip, [{ id: file, text: file, origin: "review", evidence: [] }]));
+    git(root, "checkout", "-q", "main");
+    git(root, "merge", "-q", "--squash", "deps");
+    git(root, "commit", "-q", "-m", `Update ${file}`);
+    return { name, sha: git(root, "rev-parse", "HEAD") };
+  };
+  const first = ship("one");
+  const second = ship("two");
+  git(root, "remote", "add", "origin", "git@github.com:acme/app.git");
+  const gh = fakeGh([{ number: 2, title: "Two", headRefName: "deps", mergeCommit: { oid: second.sha } }]);
+  const s = await findSources(root, first.sha, second.sha, store, { ...NO_HOST_ENV, VIBE_SANITY_GH: gh });
+  assert.deepEqual(s.runs.map((r) => r.name), [second.name]);
+});

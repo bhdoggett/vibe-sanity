@@ -177,3 +177,126 @@ test("clean keeps the saved run of a PR verified before the last tag but not in 
   assert.equal(s.clean("--keep", "0").code, 0);
   assert.deepEqual(s.saved(), [needed, newer].sort());
 });
+
+/** Main with a numbered file, and helpers that date commits and save runs 119 days old. */
+function shipping() {
+  const s = setup();
+  const lines = Array.from({ length: 40 }, (_, i) => `line ${i + 1}`);
+  const g = (...args: string[]) => git(s.repo, { GIT_COMMITTER_DATE: ago(110).toISOString() }, ...args);
+  const commit = (file: string, text: string, msg: string) => {
+    writeFileSync(join(s.repo, file), text);
+    g("add", file);
+    g("commit", "-q", "-m", msg);
+    return g("rev-parse", "HEAD");
+  };
+  const edit = (...changes: [number, string][]) => {
+    for (const [n, text] of changes) lines[n - 1] = text;
+    return lines.join("\n") + "\n";
+  };
+  const save = (branch: string, sha: string, checkedAt?: string) => {
+    const src = mkdtempSync(join(tmpdir(), "vs-src-"));
+    const run = { ...newRun({ title: branch, branch, commit: sha, dirty: false }), created_at: ago(119).toISOString() };
+    if (checkedAt) {
+      run.sections = [{ heading: "A", items: [{ id: "x", text: "X", origin: "diff", evidence: [{ kind: "code", origin: "verifier", summary: "s", text: "t", commit: checkedAt }] }] }] as typeof run.sections;
+    }
+    writeFileSync(join(src, "run.json"), JSON.stringify(run));
+    s.store.save(src);
+    const name = runFolderName(branch, sha);
+    for (const f of ["run.json", "page-state.json"]) utimesSync(join(s.store.read(name)!.dir, f), ago(119), ago(119));
+    return name;
+  };
+  commit("a.txt", edit(), "base");
+  const squash = (branch: string) => {
+    g("checkout", "-q", "main");
+    g("merge", "-q", "--squash", branch);
+    g("commit", "-q", "-m", `${branch} (#1)`);
+  };
+  return { ...s, g, commit, edit, save, squash };
+}
+
+test("clean deletes the saved run of a squash-merged PR that is in the last tag", () => {
+  const s = shipping();
+  s.g("checkout", "-q", "-b", "feat");
+  s.commit("a.txt", s.edit([30, "feature"]), "one");
+  const tip = s.commit("b.txt", "new\n", "two");
+  s.save("feat", tip);
+  s.g("checkout", "-q", "main");
+  // Main moved on in the same file, so the squash sits on other line numbers.
+  const base = s.g("show", "main:a.txt");
+  s.commit("a.txt", `top\n${base}\n`, "other work");
+  s.squash("feat");
+  s.commit("a.txt", "rewritten since\n", "later");
+  s.g("tag", "v1");
+  assert.equal(s.clean("--keep", "0").code, 0);
+  assert.deepEqual(s.saved(), []);
+});
+
+test("clean deletes the saved run of a rebase-merged PR that is in the last tag", () => {
+  const s = shipping();
+  s.g("checkout", "-q", "-b", "feat");
+  const one = s.commit("a.txt", s.edit([30, "feature"]), "one");
+  const two = s.commit("b.txt", "new\n", "two");
+  s.save("feat", two);
+  s.g("checkout", "-q", "main");
+  s.commit("c.txt", "c\n", "other work");
+  s.g("cherry-pick", one, two);
+  s.g("tag", "v1");
+  assert.equal(s.clean("--keep", "0").code, 0);
+  assert.deepEqual(s.saved(), []);
+});
+
+test("clean finds a squash merge that also has fixes made after the run began", () => {
+  for (const deleted of [false, true]) {
+    const s = shipping();
+    s.g("checkout", "-q", "-b", "feat");
+    const began = s.commit("a.txt", s.edit([30, "feature"]), "one");
+    const fixed = s.commit("a.txt", s.edit([30, "feature, fixed"]), "fix");
+    // With the branch gone, only the recheck's evidence names the later commit.
+    s.save("feat", began, deleted ? fixed : undefined);
+    s.squash("feat");
+    s.g("tag", "v1");
+    if (deleted) s.g("branch", "-D", "feat");
+    assert.equal(s.clean("--keep", "0").code, 0);
+    assert.deepEqual(s.saved(), [], deleted ? "branch deleted" : "branch kept");
+  }
+});
+
+test("clean keeps the saved run of a PR squash-merged after the last tag, or only partly in it", () => {
+  const s = shipping();
+  s.g("checkout", "-q", "-b", "late");
+  const late = s.save("late", s.commit("a.txt", s.edit([30, "late"]), "late"));
+  s.g("checkout", "-q", "main");
+  s.g("checkout", "-q", "-b", "part");
+  const one = s.commit("b.txt", "one\n", "one");
+  const part = s.save("part", s.commit("c.txt", "two\n", "two"));
+  s.g("checkout", "-q", "main");
+  s.g("cherry-pick", one);
+  s.g("tag", "v1");
+  s.squash("late");
+  assert.equal(s.clean("--keep", "0").code, 0);
+  assert.deepEqual(s.saved(), [late, part].sort());
+});
+
+test("clean keeps the saved run of a branch that brings back a change the tag had reverted", () => {
+  const s = shipping();
+  const first = s.commit("b.txt", "new\n", "feature");
+  s.g("revert", "--no-edit", first);
+  s.g("checkout", "-q", "-b", "again");
+  const again = s.save("again", s.commit("b.txt", "new\n", "feature again"));
+  s.g("checkout", "-q", "main");
+  s.commit("c.txt", "c\n", "release");
+  s.g("tag", "v1");
+  assert.equal(s.clean("--keep", "0").code, 0);
+  assert.deepEqual(s.saved(), [again]);
+});
+
+test("clean keeps the saved run of a PR whose binary file differs from the one in the tag", () => {
+  const s = shipping();
+  s.g("checkout", "-q", "-b", "icon");
+  const icon = s.save("icon", s.commit("i.bin", "\0one", "icon"));
+  s.g("checkout", "-q", "main");
+  s.commit("i.bin", "\0two", "another icon");
+  s.g("tag", "v1");
+  assert.equal(s.clean("--keep", "0").code, 0);
+  assert.deepEqual(s.saved(), [icon]);
+});

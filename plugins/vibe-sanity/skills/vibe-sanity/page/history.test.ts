@@ -205,3 +205,14 @@ test("history save migrates positional page state to item ids", () => {
   const saved = store.read(runFolderName("f", C1))!;
   assert.deepEqual(saved.state, { two: { done: true } });
 });
+
+test("list gives the commits a run was checked at, and survives a damaged saved run", () => {
+  const root = tmp();
+  const store = new LocalHistoryStore(root);
+  const src = runWithGif({ commit: C1 });
+  store.save(src);
+  const damaged: unknown[] = [{}, null, { items: [null, { id: "x" }, { id: "y", evidence: [null, {}, { commit: 5 }, { commit: C2 }] }] }];
+  mkdirSync(join(root, "runs", "damaged"), { recursive: true });
+  writeFileSync(join(root, "runs", "damaged", "run.json"), JSON.stringify({ ...makeRun([]), created_at: "2027-01-01T00:00:00Z", sections: damaged }));
+  assert.deepEqual(store.list().map((r) => r.checked_at), [[C1], [C2]]);
+});

@@ -65,6 +65,64 @@ export function commitsInRange(root: string, from: string, to: string): string[]
   return gitLines(root, "rev-list", `${from}..${to}`) ?? [];
 }
 
+/**
+ * What changes between two commits under `paths` (all files when empty), as
+ * text that is the same wherever the change was applied: no line numbers and
+ * no blob ids. "" when nothing changes, null when git can't say.
+ */
+function patchText(root: string, from: string, to: string, paths: string[]): string | null {
+  // Bytes as latin1: files that aren't UTF-8 must not come out alike.
+  const r = spawnSync(
+    "git",
+    ["--literal-pathspecs", "diff-tree", "-p", "--binary", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", from, to, "--", ...paths],
+    { cwd: root, encoding: "latin1", maxBuffer: 256 * 1024 * 1024 },
+  );
+  if (r.status !== 0) return null;
+  // Lines of the files themselves start with " ", "+" or "-", so these are only git's own.
+  return r.stdout.replace(/^index .*\n/gm, "").replace(/^@@ .*$/gm, "@@");
+}
+
+/**
+ * Whether the work on a branch up to `tip` is in `target` under other commits:
+ * squashed into one, or rebased. False when that can't be shown, for example
+ * when a conflict changed the patch on the way in.
+ */
+export function landedAsCopy(root: string, tip: string, target: string): boolean {
+  const base = git(root, "merge-base", tip, target);
+  if (!base) return false;
+  const names = git(root, "diff-tree", "-r", "-z", "--name-only", "--no-renames", base, tip);
+  const paths = names?.split("\0").filter(Boolean) ?? [];
+  const whole = paths.length ? patchText(root, base, tip, paths) : null;
+  if (!whole) return false;
+  // Only since the branch began: the same change from before it may have been reverted.
+  const onTarget = gitLines(root, "--literal-pathspecs", "rev-list", "--first-parent", `${base}..${target}`, "--", ...paths) ?? [];
+  const landed = new Set<string>();
+  for (const sha of onTarget) {
+    const patch = patchText(root, `${sha}^1`, sha, paths);
+    if (patch === whole) return true;
+    if (patch) landed.add(patch);
+  }
+  // Rebased: every commit is there by itself. A merge on the branch may hold
+  // changes of its own, so then only the whole patch counts.
+  const commits = gitLines(root, "rev-list", "--parents", `${base}..${tip}`) ?? [];
+  return commits.length > 0 && commits.every((line) => {
+    const [sha, ...parents] = line.split(" ");
+    if (parents.length !== 1) return false;
+    const patch = patchText(root, parents[0], sha, paths);
+    return patch === "" || (patch !== null && landed.has(patch));
+  });
+}
+
+/** The tips of the local and remote branches named `branch`. */
+export function branchTips(root: string, branch: string): string[] {
+  const refs = gitLines(root, "for-each-ref", "--format=%(objectname) %(refname)", "refs/heads", "refs/remotes") ?? [];
+  return refs.flatMap((line) => {
+    const sha = line.slice(0, line.indexOf(" "));
+    const name = line.slice(sha.length + 1).replace(/^refs\/(heads|remotes\/[^/]+)\//, "");
+    return name === branch ? [sha] : [];
+  });
+}
+
 /** The commit of the nearest tag at or behind HEAD, or null when there is none. */
 export function latestTagCommit(root: string): string | null {
   const tag = git(root, "describe", "--tags", "--abbrev=0", "HEAD");

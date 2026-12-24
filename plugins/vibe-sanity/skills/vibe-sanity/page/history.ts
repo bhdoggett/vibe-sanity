@@ -25,6 +25,8 @@ export interface SavedRunInfo {
   created_at: string;
   title: string;
   release: boolean;
+  /** The commits its evidence was taken on. */
+  checked_at: string[];
 }
 
 /** A saved check a release run copied in at the start. */
@@ -177,7 +179,14 @@ export class LocalHistoryStore implements HistoryStore {
       if (name.startsWith(".")) continue;
       const run = readSavedRun(join(this.runsDir(), name));
       if (!run) continue;
-      out.push({ name, branch: run.branch, commit: run.commit, created_at: run.created_at, title: run.title, release: run.since !== undefined });
+      const checked = new Set(
+        // Not validated: one damaged saved run must not stop every command.
+        run.sections.flatMap((sec) => sec?.items ?? []).flatMap((item) => item?.evidence ?? []).map((e) => e?.commit).filter((c) => typeof c === "string"),
+      );
+      out.push({
+        name, branch: run.branch, commit: run.commit, created_at: run.created_at, title: run.title, release: run.since !== undefined,
+        checked_at: [...checked],
+      });
     }
     return out.sort((a, b) => (a.created_at < b.created_at ? -1 : a.created_at > b.created_at ? 1 : a.name < b.name ? -1 : 1));
   }
