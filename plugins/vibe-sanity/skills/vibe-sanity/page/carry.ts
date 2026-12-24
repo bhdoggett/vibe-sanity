@@ -12,16 +12,12 @@ import { allRunItems } from "./run.ts";
 import type { Evidence, Run, RunItem } from "./run.ts";
 
 const short = (sha: string) => sha.slice(0, 7);
-const ticked = (item: RunItem) => item.evidence.some((e) => e.kind === "person");
-
-/** A result worth keeping: a status, or a person's tick. */
-const hasResult = (item: RunItem) => item.status !== undefined || ticked(item);
 
 /** The newest result for a check across a branch's snapshots, oldest-first input. */
 export function newestResult(snapshots: { name: string; run: Run }[], id: string): { name: string; item: RunItem } | undefined {
   for (let i = snapshots.length - 1; i >= 0; i--) {
     const item = allRunItems(snapshots[i].run).find((it) => it.id === id);
-    if (item && hasResult(item)) return { name: snapshots[i].name, item };
+    if (item?.status !== undefined) return { name: snapshots[i].name, item };
   }
   return undefined;
 }
@@ -32,9 +28,9 @@ const no = (reason: string): CarryDecision => ({ carry: false, reason });
 
 /** Rules 1–5 of the spec for one saved item against the release HEAD. */
 export function carryDecision(item: RunItem, root: string, head: string): CarryDecision {
-  // 1. Passed, covered, or ticked done by a person. A fail is run again even when ticked.
-  const passed = item.status === "pass" || item.status === "covered";
-  if (item.status === "fail" || (!passed && !ticked(item))) {
+  // 1. Passed or covered. A person's tick never carries: it comes from
+  // page-state.json, which an agent can write, so the person ticks again.
+  if (item.status !== "pass" && item.status !== "covered") {
     return no(`its saved result is ${item.status ?? "unset"}, not passed`);
   }
   if (item.evidence.length === 0) return no("it has no evidence to carry");
@@ -136,10 +132,9 @@ function carriedProblem(
   if (!saved.evidence.some((e) => e.commit === c.commit)) return `its carried commit ${short(c.commit)} is not one of the saved evidence commits`;
 
   if (it.status !== undefined && it.status !== saved.status) {
-    return `its status ${it.status} is not the saved result (${saved.status ?? "unset, ticked by a person"})`;
+    return `its status ${it.status} is not the saved result (${saved.status ?? "unset"})`;
   }
   if (evidenceKey(it.evidence) !== evidenceKey(saved.evidence)) return `its evidence is not the saved evidence from ${sc.source_run}`;
-  if (it.status === "pass" && !it.evidence.some((e) => e.kind !== "person")) return "a carried pass needs the saved agent evidence";
   if (it.text !== sc.text) return "its text changed since the saved run";
   if (!sameList(it.steps, sc.steps)) return "its steps changed since the saved run";
   const paths = it.paths ?? [];

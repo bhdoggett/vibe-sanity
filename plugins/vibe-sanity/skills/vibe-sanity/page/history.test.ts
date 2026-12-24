@@ -102,20 +102,23 @@ function rmEvidenceAndResave(dir: string, snap: string, store: LocalHistoryStore
   assert.equal(store.list().length, 1);
 }
 
-test("a person's tick becomes person evidence in the snapshot only", () => {
+test("a person's tick is kept in the snapshot's page state, never as evidence", () => {
   const store = new LocalHistoryStore(tmp());
-  const run = makeRun([item("one"), item("two"), item("three")], { dirty: true });
-  const dir = runFolder(run, { "0.1": { done: true }, "0.2": { done: true, seeded: true } });
-  const before = readFileSync(join(dir, "run.json"), "utf8");
-  store.save(dir);
-  assert.equal(readFileSync(join(dir, "run.json"), "utf8"), before);
+  const run = makeRun([item("one"), item("two")]);
+  store.save(runFolder(run, { two: { done: true } }));
   const saved = store.read(runFolderName("f", C1))!;
-  const items = saved.run.sections[0].items;
-  assert.deepEqual(items[0].evidence, []);
-  assert.deepEqual(items[1].evidence, [{ kind: "person", origin: "person", summary: "Ticked done by a person", commit: C1, dirty: true }]);
-  assert.deepEqual(items[2].evidence, []);
-  assert.deepEqual(validateRun(saved.run, { dir: saved.dir, snapshot: true }), []);
-  assert.ok(validateRun(saved.run, { dir: saved.dir }).length > 0);
+  assert.deepEqual(saved.state, { two: { done: true } });
+  assert.deepEqual(saved.run, run);
+  assert.deepEqual(validateRun(saved.run, { dir: saved.dir }), []);
+});
+
+test("person evidence in a snapshot saved by an older version is dropped on read", () => {
+  const store = new LocalHistoryStore(tmp());
+  const agent = { kind: "log", origin: "verifier", summary: "log", text: "200", commit: C1 };
+  const tick = { kind: "person", origin: "person", summary: "Ticked done by a person", commit: C1 };
+  const run = makeRun([item("a", { status: "pass", evidence: [agent, tick] as RunItem["evidence"] })]);
+  store.save(runFolder(run));
+  assert.deepEqual(store.read(runFolderName("f", C1))!.run.sections[0].items[0].evidence, [agent]);
 });
 
 test("saving prunes older evidence of the same branch for checks that now pass", () => {
@@ -195,21 +198,21 @@ test("saving an older run after a newer one still prunes the older evidence", ()
   assert.ok(existsSync(join(store["dir"], "runs", runFolderName("f", C2), "evidence/a.gif")));
 });
 
-test("a person's tick keyed by id becomes person evidence on that item, after an item was inserted before it", () => {
-  const store = new LocalHistoryStore(tmp());
-  const run = makeRun([item("one"), item("inserted"), item("two")]);
-  const dir = runFolder(run, { two: { done: true } });
-  store.save(dir);
-  const items = store.read(runFolderName("f", C1))!.run.sections[0].items;
-  assert.deepEqual(items.map((i) => i.evidence.length), [0, 0, 1]);
-  assert.equal(items[2].evidence[0].kind, "person");
-});
-
 test("history save migrates positional page state to item ids", () => {
   const store = new LocalHistoryStore(tmp());
   const dir = runFolder(makeRun([item("one"), item("two")]), { "0.1": { done: true } });
   store.save(dir);
   const saved = store.read(runFolderName("f", C1))!;
   assert.deepEqual(saved.state, { two: { done: true } });
-  assert.equal(saved.run.sections[0].items[1].evidence[0].kind, "person");
+});
+
+test("list gives the commits a run was checked at, and survives a damaged saved run", () => {
+  const root = tmp();
+  const store = new LocalHistoryStore(root);
+  const src = runWithGif({ commit: C1 });
+  store.save(src);
+  const damaged: unknown[] = [{}, null, { items: [null, { id: "x" }, { id: "y", evidence: [null, {}, { commit: 5 }, { commit: C2 }] }] }];
+  mkdirSync(join(root, "runs", "damaged"), { recursive: true });
+  writeFileSync(join(root, "runs", "damaged", "run.json"), JSON.stringify({ ...makeRun([]), created_at: "2027-01-01T00:00:00Z", sections: damaged }));
+  assert.deepEqual(store.list().map((r) => r.checked_at), [[C1], [C2]]);
 });

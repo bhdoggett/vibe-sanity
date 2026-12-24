@@ -65,9 +65,64 @@ export function commitsInRange(root: string, from: string, to: string): string[]
   return gitLines(root, "rev-list", `${from}..${to}`) ?? [];
 }
 
+/**
+ * Options that make every merge driver report a conflict. A driver such as
+ * `merge=ours` drops one side without a word, so work that is missing would
+ * look merged. `union` is built in; the others come from the git config.
+ */
+function noMergeDrivers(root: string): string[] {
+  const keys = (gitLines(root, "config", "--name-only", "--get-regexp", "^merge\\..*\\.driver$") ?? []).concat("merge.union.driver");
+  return [...new Set(keys)].flatMap((key) => ["-c", `${key}=false`]);
+}
+
+/**
+ * Whether the work on a branch up to `tip` is in `target`, whatever commits
+ * brought it there (a squash, a rebase): merging the branch would change
+ * nothing. False when that can't be shown: later edits to the same lines make
+ * the merge a conflict, which looks the same as work that was taken out again.
+ * False too with a git without `merge-tree --write-tree` (before 2.38).
+ */
+export function workIsIn(root: string, tip: string, target: string): boolean {
+  const base = git(root, "merge-base", tip, target);
+  const tree = (commit: string) => git(root, "rev-parse", `${commit}^{tree}`);
+  // A branch that changes nothing says nothing about whether it shipped.
+  if (!base || tree(base) === tree(tip)) return false;
+  const merged = git(root, ...noMergeDrivers(root), "merge-tree", "--write-tree", "--no-messages", target, tip);
+  return merged !== null && merged === tree(target);
+}
+
+/** The tips of the local and remote branches named `branch`. */
+export function branchTips(root: string, branch: string): string[] {
+  const refs = gitLines(root, "for-each-ref", "--format=%(objectname) %(refname)", "refs/heads", "refs/remotes") ?? [];
+  return refs.flatMap((line) => {
+    const sha = line.slice(0, line.indexOf(" "));
+    const name = line.slice(sha.length + 1).replace(/^refs\/(heads|remotes\/[^/]+)\//, "");
+    return name === branch ? [sha] : [];
+  });
+}
+
+/** The tips of all local and remote branches, and HEAD, that have `sha` in their history. */
+export function tipsWith(root: string, sha: string): string[] {
+  const tips = gitLines(root, "for-each-ref", "--format=%(objectname)", "--contains", sha, "refs/heads", "refs/remotes") ?? [];
+  const head = resolveRef(root, "HEAD");
+  return [...new Set(head && isAncestor(root, sha, head) ? [...tips, head] : tips)];
+}
+
+/** The commit of the nearest tag at or behind HEAD, or null when there is none. */
+export function latestTagCommit(root: string): string | null {
+  const tag = git(root, "describe", "--tags", "--abbrev=0", "HEAD");
+  return tag ? resolveRef(root, `refs/tags/${tag}`) : null;
+}
+
+/** The folders of every worktree of this repo, or null when git can't say. */
+export function worktrees(root: string): string[] | null {
+  const lines = gitLines(root, "worktree", "list", "--porcelain");
+  return lines && lines.filter((l) => l.startsWith("worktree ")).map((l) => l.slice("worktree ".length));
+}
+
 /** ISO committer date of a commit. */
 export function commitDate(root: string, sha: string): string {
-  return git(root, "log", "-1", "--format=%cI", sha) ?? "";
+  return git(root, "log", "-1", "--format=%cI", sha, "--") ?? "";
 }
 
 /**

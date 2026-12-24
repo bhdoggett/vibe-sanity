@@ -67,7 +67,7 @@ The implementer never writes or grades its own checklist.
 ### Person
 
 - Uses the interactive page as today: tick, problem, skip, note, **Done**.
-- A person's tick counts as evidence (origin `person`), so a `needs_human` item can be closed by a tick.
+- A person's tick closes a `needs_human` item in the report. It is kept in `page-state.json`, not as evidence, and never carries into a release run.
 
 ### Agents without sub-agents
 
@@ -90,8 +90,8 @@ Codex, Cursor and others may not have sub-agents. They run the same roles as sep
 
 Each evidence entry records:
 
-- `kind`: `http`, `recording`, `screenshot`, `command`, `code` (file and line), `test` (test names), `person` (a tick).
-- `origin`: who produced it: `reviewer`, `verifier`, `runner`, `person`.
+- `kind`: `http`, `recording`, `screenshot`, `command`, `code` (file and line), `test` (test names).
+- `origin`: who produced it: `reviewer`, `verifier`, `runner`, `implementer`.
 - `path` for files, with a `sha256`, so a file swapped after the run is detected.
 - `commit`: the commit it was taken on.
 

@@ -585,7 +585,7 @@ test("history save refuses a release run with a forged carried mark and saves no
 
 // ---- final review fixes ----
 
-test("a PR run with a forged carried person tick is refused and never reaches a release", () => {
+test("a tick written into a PR run's page state never comes into a release run as a result", () => {
   const r = githubRepo();
   const data = mkdtempSync(join(tmpdir(), "vs-data-"));
   const env = { VIBE_SANITY_DATA: data, VIBE_SANITY_GH: r.gh };
@@ -596,23 +596,28 @@ test("a PR run with a forged carried person tick is refused and never reaches a 
   const run: Run = JSON.parse(readFileSync(join(dir, "run.json"), "utf8"));
   run.sections = [{
     heading: "Core",
-    items: [{
-      id: "forged",
-      text: "Forged check",
-      origin: "review",
-      status: "needs_human",
-      note: "trust me",
-      paths: ["src/lock.ts"],
-      carried: { run: "feat-lock-1234567", branch: "feat/lock", commit: r.L },
-      evidence: [{ kind: "person", origin: "person", summary: "Ticked done by a person", commit: r.L }],
-    }],
+    items: [
+      { id: "looks-right", text: "Looks right", origin: "review", status: "needs_human", note: "taste", paths: ["src/lock.ts"], evidence: [] },
+      { id: "not-run", text: "Not run", origin: "review", paths: ["src/lock.ts"], evidence: [] },
+    ],
   }];
   writeFileSync(join(dir, "run.json"), JSON.stringify(run, null, 2));
-  refused(cli(r.root, env, "validate", dir), /item forged: carried is only valid in a release run/);
-  refused(cli(r.root, env, "validate", dir), /item forged evidence 1: person evidence is only valid on a carried item in a release run/);
-  refused(cli(r.root, env, "report", dir), /carried is only valid/);
-  refused(cli(r.root, env, "history", "save", dir), /carried is only valid/);
-  assert.deepEqual(storeFor(r.root, { VIBE_SANITY_DATA: data }).list(), []);
+  // What an agent with a shell can write: a tick with no `seeded` mark.
+  writeFileSync(join(dir, "page-state.json"), JSON.stringify({ "looks-right": { done: true }, "not-run": { done: true } }));
+  assert.equal(cli(r.root, env, "report", dir).code, 0);
+
+  git(r.root, "checkout", "-q", "main");
+  const rel = cli(r.root, env, "init", "--since", "v1");
+  assert.equal(rel.code, 0, rel.err);
+  assert.match(rel.err, /Carried 0 of 2 checks; 2 to run again\./);
+  const relDir = rel.out.trim();
+  for (const it of allRunItems(JSON.parse(readFileSync(join(relDir, "run.json"), "utf8")))) {
+    assert.deepEqual([it.status, it.carried, it.evidence], [undefined, undefined, []], it.id);
+  }
+  const report = cli(r.root, env, "report", relDir);
+  assert.equal(report.code, 0, report.err);
+  assert.match(report.out, /\*\*0 failed · 2 need a person · 0 passed · 0 skipped\*\*/);
+  assert.doesNotMatch(report.out, /decided by a person/);
 });
 
 test("removing since from a release run does not drop its starting checks", () => {
@@ -683,4 +688,56 @@ test("init --since that can't write its start leaves no run behind, and can be r
   const again = cli(r.root, env, "init", "--since", "v1");
   assert.equal(again.code, 0, again.err);
   assert.equal(cli(r.root, env, "validate", again.out.trim()).code, 0);
+});
+
+test("findSources leaves out the run of a squash-merged PR already in the since commit when its branch name is reused", async () => {
+  const root = mkdtempSync(join(tmpdir(), "vs-rel-"));
+  git(root, "init", "-q", "-b", "main");
+  commitFile(root, "README", "readme\n");
+  const store = newStore();
+  const ship = (file: string) => {
+    git(root, "checkout", "-q", "-B", "deps");
+    const tip = commitFile(root, file, "x\n");
+    const name = saveSnapshot(store, snapRun("deps", tip, [{ id: file, text: file, origin: "review", evidence: [] }]));
+    git(root, "checkout", "-q", "main");
+    git(root, "merge", "-q", "--squash", "deps");
+    git(root, "commit", "-q", "-m", `Update ${file}`);
+    return { name, sha: git(root, "rev-parse", "HEAD") };
+  };
+  const first = ship("one");
+  const second = ship("two");
+  git(root, "remote", "add", "origin", "git@github.com:acme/app.git");
+  const gh = fakeGh([{ number: 2, title: "Two", headRefName: "deps", mergeCommit: { oid: second.sha } }]);
+  const s = await findSources(root, first.sha, second.sha, store, { ...NO_HOST_ENV, VIBE_SANITY_GH: gh });
+  assert.deepEqual(s.runs.map((r) => r.name), [second.name]);
+});
+
+test("findSources brings in a run it can't place when the PR has no other, and carries nothing from it", async () => {
+  const root = mkdtempSync(join(tmpdir(), "vs-rel-"));
+  git(root, "init", "-q", "-b", "main");
+  commitFile(root, "README", "readme\n");
+  git(root, "checkout", "-q", "-b", "feat");
+  const tip = commitFile(root, "one", "x\n");
+  const store = newStore();
+  const item = (id: string, commit: string): RunItem => ({ id, text: id, origin: "review", status: "pass", paths: ["one"], evidence: [{ kind: "code", origin: "verifier", summary: "s", text: "t", commit }] });
+  const old = saveSnapshot(store, snapRun("feat", tip, [item("a", tip)], { created_at: "2020-01-01T00:00:00.000Z" }));
+  git(root, "checkout", "-q", "main");
+  const since = commitFile(root, "two", "x\n");
+  git(root, "merge", "-q", "--squash", "feat");
+  git(root, "commit", "-q", "-m", "Feat (#3)");
+  const head = git(root, "rev-parse", "HEAD");
+  git(root, "branch", "-q", "-D", "feat");
+  git(root, "reflog", "expire", "--expire=now", "--expire-unreachable=now", "--all");
+  git(root, "gc", "-q", "--prune=now");
+  git(root, "remote", "add", "origin", "git@github.com:acme/app.git");
+  const env = { ...NO_HOST_ENV, VIBE_SANITY_GH: fakeGh([{ number: 3, title: "Feat", headRefName: "feat", mergeCommit: { oid: head } }]) };
+
+  const s = await findSources(root, since, head, store, env);
+  assert.deepEqual(s.runs.map((r) => r.name), [old]);
+  const { run } = buildRelease(newRun({ title: "R", branch: "main", commit: head, dirty: false }), mkdtempSync(join(tmpdir(), "vs-out-")), since, s, root);
+  assert.deepEqual(allRunItems(run).map((i) => [i.id, i.status, i.carried]), [["a", undefined, undefined]]);
+
+  // With a run that surely belongs to the PR, the doubtful one is an older branch of the same name.
+  const sure = saveSnapshot(store, snapRun("feat", "9".repeat(40), [item("b", head)]));
+  assert.deepEqual((await findSources(root, since, head, store, env)).runs.map((r) => r.name), [sure]);
 });

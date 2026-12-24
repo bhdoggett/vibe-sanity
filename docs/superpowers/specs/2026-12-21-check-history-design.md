@@ -194,9 +194,12 @@ runs for them:
 4. A saved run whose commit is already in `<ref>` (an ancestor of it) is
    skipped, so an old run from a reused branch name (`fix-typo`, `deps`)
    doesn't come in. A PR verified before `<ref>` but merged after it still
-   comes in. Only when the run's commit no longer exists locally (a deleted,
-   squash-merged branch) does the date decide: runs created before `<ref>`'s
-   commit date are skipped.
+   comes in. A squashed or rebased branch counts as in `<ref>` when its
+   changes are found there. When the
+   run's commits no longer exist locally (a deleted, squash-merged branch) and
+   it was created before `<ref>`'s commit date, or when only a copy of its
+   changes is in `<ref>`, it comes in only if its branch has no other saved run
+   that does. Its checks then run again unless the carry-over rule allows them.
 5. **Release runs are never used as a source**, only PR runs (a run without
    `since`). A release run's own re-checks don't feed a later release in v1.
    Running `init --since` again on a newer HEAD starts again from the PR runs.
@@ -293,6 +296,10 @@ stricter (remove `carried`, clear a status, widen `paths`, add checks), never
 looser.
 
 ### A person's tick
+
+> Superseded on 2026-12-23: ticks no longer carry. An agent can write
+> `page-state.json`, so a carried tick could count as a person's decision that
+> no person made. The person ticks again in the release run.
 
 A check a person ticked done on the page, with nothing under its paths
 changed since, carries over as ticked.

@@ -127,12 +127,26 @@ updates it on later shares; recordings are uploaded only with
 `--upload-evidence`, never for a fork's PR, and from a public repo only with
 `--public` as well.
 
+Runs with recordings take about 15 MB each, and nothing deletes them on its
+own. `cli.ts clean --dry-run` lists what can go, with sizes; without
+`--dry-run` it deletes. It takes run folders in this worktree and saved runs
+(see below) not used for 30 days (`--days`). It keeps each branch's newest
+run, a run being served, the 20 newest saved runs (`--keep`), saved PR runs
+whose work is not in the last tag (the next release may need them), and
+those an existing release run was started from. Work that was squashed or
+rebased on the way in is recognised by its changes. When that can't be told
+for sure (the same lines were edited again later, or git is older than 2.38),
+the run stays. Git drops a deleted branch's commits after some weeks, and then
+nothing shows whether the work shipped: `clean` keeps those runs and says how
+many, and `--gone` deletes them too.
+
 ## Release runs
 
 `cli.ts init --since <ref>` starts a run for a release: it reuses the checks
 saved from the PRs merged since `<ref>`. A check that passed on an earlier PR
-and whose files haven't changed since comes in as "carried over". Everything
-else runs again. Saved runs live outside your repo, in
+(or was covered by its tests) and whose files haven't changed since comes in
+as "carried over". Everything else runs again, and a check only you ticked
+comes back for you to tick again. Saved runs live outside your repo, in
 `~/.local/share/vibe-sanity` (`$VIBE_SANITY_DATA` or `$XDG_DATA_HOME` move
 it); nothing is added to your repo. GitHub PRs are found through `gh`. For
 Bitbucket Cloud, set your email in `VIBE_SANITY_BITBUCKET_EMAIL`,
@@ -151,6 +165,10 @@ publishing, serve the run again, tick them, and run `report`.
   since it was recorded. It can't prove the evidence shows what the agent
   says it shows. Separate roles, recordings with marked clicks and your own
   ticks make faking harder, not impossible.
+- Your ticks are saved in the run folder's `page-state.json`, which an agent
+  with a shell can also write. A report trusts that file, so "decided by a
+  person" is only as safe as the agent you ran. Ticks are never carried into
+  a release run.
 - Command output, HTTP evidence and notes are scanned for common secrets
   (auth headers, cookies, tokens, keys, passwords) and redacted before they
   are saved. Recordings and screenshots can't be redacted: use test accounts
