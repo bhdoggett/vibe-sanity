@@ -138,7 +138,7 @@ export interface ValidateOptions {
   files?: boolean;
 }
 
-const ID = /^[a-z0-9][a-z0-9-]*$/;
+export const ID = /^[a-z0-9][a-z0-9-]*$/;
 const SHA = /^[0-9a-f]{7,40}$/;
 const RECORDING_EXT = [".gif", ".mp4", ".webm"];
 const SCREENSHOT_EXT = [".png", ".jpg", ".jpeg", ".webp"];
