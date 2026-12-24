@@ -491,3 +491,23 @@ test("page: a run's items are keyed by id; a markdown checklist's by position", 
   // The browser's unsaved copy is replayed whatever the keys are.
   assert.ok(html.includes("KEY + ':unsaved'"));
 });
+
+test("master fields validate", () => {
+  const ok = makeRun([item("m", { origin: "master", repo: "app", uses: ["login"], master_candidate: { area: "Login", reason: "new flow" } })], {
+    master: { path: "/m.md", sha256: "ab", app: "App", ids: ["m"], repo: "app", repos: { app: { dir: "/a", commit: C1, dirty: false }, api: {} } },
+    master_ref: { path: "/m.md" },
+    promoted: ["x"],
+    retired: [{ id: "o", text: "t", reason: "r", steps: ["s"], surface: "ui", risk: "low", paths: ["a/**"] }],
+  });
+  assert.deepEqual(validateRun(ok, { dir: runDirWith(), files: false }), []);
+  const bad = makeRun([item("m", { origin: "master", master_candidate: { reason: "x" } as any, carried: { run: "r", branch: "b", commit: C1 } })]);
+  const p = validateRun(bad, { dir: runDirWith(), files: false });
+  assert.ok(p.some((x) => x.startsWith("item m: master_candidate")));
+  assert.ok(p.includes("item m: a master item is never carried"));
+});
+
+test("the page and report label master items", () => {
+  const run = makeRun([item("m", { origin: "master" })]);
+  assert.match(runToChecklist(run, "/run", C1).sections[0].items[0].text, /^\*\*Master:\*\*/);
+  assert.match(reportMarkdown(buildReport(run, {}, C1, false)), /^- \*\*Master:\*\*/m);
+});

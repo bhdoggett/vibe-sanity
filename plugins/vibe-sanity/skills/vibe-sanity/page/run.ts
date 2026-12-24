@@ -26,7 +26,7 @@ export const STATUSES = ["pass", "fail", "covered", "blocked", "needs_human", "s
 export type Status = (typeof STATUSES)[number];
 
 /** Where an item came from. */
-export const ITEM_ORIGINS = ["review", "found-in-review", "found-while-verifying"] as const;
+export const ITEM_ORIGINS = ["review", "found-in-review", "found-while-verifying", "master"] as const;
 export type ItemOrigin = (typeof ITEM_ORIGINS)[number];
 
 export const EVIDENCE_KINDS = ["http", "recording", "screenshot", "command", "log", "code", "test"] as const;
@@ -78,6 +78,19 @@ export interface RunItem {
   paths?: string[];
   /** Set when the check was carried over from an earlier run instead of run again. */
   carried?: Carried;
+  /** For a master item: the repo (name in `master.repos`) whose checkout it runs against. */
+  repo?: string;
+  /** For a master item: ids of the master items it builds on. */
+  uses?: string[];
+  /** A check worth adding to the master file, for the person to approve. */
+  master_candidate?: { area: string; reason: string };
+}
+
+/** What a master run knows of one repo's checkout. Empty means unknown. */
+export interface MasterRepoState {
+  dir?: string;
+  commit?: string;
+  dirty?: boolean;
 }
 
 /** Where a carried check was last checked. */
@@ -94,6 +107,11 @@ export interface Retired {
   text: string;
   reason: string;
   merged_into?: string;
+  /** Kept so a merged PR's check can be collected back. */
+  steps?: string[];
+  surface?: Surface;
+  risk?: "high" | "medium" | "low";
+  paths?: string[];
 }
 
 export interface RunSection {
@@ -129,6 +147,12 @@ export interface Run {
   since?: string;
   /** Checks from the earlier run that were dropped, with the reason. */
   retired?: Retired[];
+  /** For a run that joined a master checklist. `repo` is this run's own repo's name in `repos`. */
+  master?: { path: string; sha256: string; app: string; ids: string[]; repo: string; repos: Record<string, MasterRepoState> };
+  /** The master file this run points at, without having joined its items. */
+  master_ref?: { path: string };
+  /** Ids of master candidates already written to the master file. */
+  promoted?: string[];
 }
 
 export interface ValidateOptions {
@@ -190,6 +214,20 @@ export function validateRun(raw: unknown, opts: ValidateOptions): string[] {
   ) {
     p("run", "retired entries need id, text and reason");
   }
+  const textList = (v: unknown) => Array.isArray(v) && v.every((x) => isText(x));
+  const m = run.master as any;
+  if (m !== undefined) {
+    const okRepos = m && typeof m.repos === "object" && m.repos !== null && !Array.isArray(m.repos) &&
+      Object.values(m.repos).every((v: any) => v && typeof v === "object" && !Array.isArray(v) &&
+        (v.dir === undefined || typeof v.dir === "string") && (v.commit === undefined || typeof v.commit === "string") &&
+        (v.dirty === undefined || typeof v.dirty === "boolean"));
+    if (!m || typeof m !== "object" || !isText(m.path) || !isText(m.sha256) || !isText(m.app) || !textList(m.ids) || !isText(m.repo) || !okRepos) {
+      p("run", "master needs path, sha256, app, ids, repo and repos");
+    }
+  }
+  const mr = run.master_ref as any;
+  if (mr !== undefined && (!mr || typeof mr !== "object" || !isText(mr.path))) p("run", "master_ref needs a path");
+  if (run.promoted !== undefined && !textList(run.promoted)) p("run", "promoted must be a list of item ids");
   if (!Array.isArray(run.sections)) {
     p("run", "sections must be an array");
     return problems;
@@ -223,13 +261,20 @@ export function validateRun(raw: unknown, opts: ValidateOptions): string[] {
       if (it.paths !== undefined && (!Array.isArray(it.paths) || it.paths.some((x: unknown) => !isText(x)))) {
         p(at, "paths must be a list of git pathspecs (non-empty text)");
       }
+      if (it.repo !== undefined && !isText(it.repo)) p(at, "repo must be text");
+      if (it.uses !== undefined && !textList(it.uses)) p(at, "uses must be a list of master item ids");
+      const mc = it.master_candidate;
+      if (mc !== undefined && (!mc || typeof mc !== "object" || !isText(mc.area) || !isText(mc.reason))) {
+        p(at, "master_candidate needs area and reason");
+      }
       const c = it.carried;
       if (c !== undefined) {
         const okPr = c?.pr === undefined || (Number.isInteger(c.pr) && c.pr > 0);
         if (!c || typeof c !== "object" || !isText(c.run) || !isText(c.branch) || typeof c.commit !== "string" || !SHA.test(c.commit) || !okPr) {
           p(at, "carried needs run, branch and the commit as a git sha");
         }
-        if (!release) p(at, "carried is only valid in a release run (one started with `init --since`)");
+        if (it.origin === "master") p(at, "a master item is never carried");
+        else if (!release) p(at, "carried is only valid in a release run (one started with `init --since`)");
       }
       if (!Array.isArray(it.evidence)) return p(at, "evidence must be an array ([] when there is none)");
 
@@ -334,6 +379,7 @@ const ORIGIN_LABEL: Record<ItemOrigin, string> = {
   review: "",
   "found-in-review": "Found in review",
   "found-while-verifying": "Found while verifying",
+  master: "Master",
 };
 
 /** Where a carried check came from, for people: "PR #7", or the branch without a PR. */

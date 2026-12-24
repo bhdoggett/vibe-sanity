@@ -4,6 +4,7 @@
  *
  *   <dataRoot>/repos/<repo id>/runs/<run folder name>/{run.json,page-state.json,evidence/}
  *   <dataRoot>/repos/<repo id>/starts/<release run folder name>.json
+ *   <dataRoot>/repos/<repo id>/starts/<run folder name>.master.json
  *
  * Everything goes through `HistoryStore`, so a shared store can replace the
  * local one later.
@@ -16,7 +17,7 @@ import { parsePageState } from "./checklist.ts";
 import type { PageState } from "./checklist.ts";
 import { repoId } from "./git.ts";
 import { allRunItems, pageStateForRun, runFolderName } from "./run.ts";
-import type { Run } from "./run.ts";
+import type { MasterRepoState, Run } from "./run.ts";
 
 export interface SavedRunInfo {
   name: string;
@@ -47,6 +48,15 @@ export interface ReleaseStart {
   checks: StartCheck[];
 }
 
+/** What `init --master` put in a run, kept beside the release start. */
+export interface MasterStart {
+  path: string;
+  sha256: string;
+  repo: string;
+  repos: Record<string, MasterRepoState>;
+  items: { id: string; text: string; steps?: string[]; repo?: string; uses?: string[] }[];
+}
+
 export interface HistoryStore {
   save(runDir: string): void;
   /** Oldest first by created_at. */
@@ -58,6 +68,10 @@ export interface HistoryStore {
   starts(): { name: string; start: ReleaseStart; written: number }[];
   /** Forgets a release run's start; nothing happens when there is none. */
   removeStart(runName: string): void;
+  writeMasterStart(runName: string, s: MasterStart): void;
+  readMasterStart(runName: string): MasterStart | undefined;
+  /** Forgets a run's master start; nothing happens when there is none. */
+  removeMasterStart(runName: string): void;
 }
 
 /** Where the store lives: $VIBE_SANITY_DATA, else $XDG_DATA_HOME/vibe-sanity, else ~/.local/share/vibe-sanity. */
@@ -200,9 +214,9 @@ export class LocalHistoryStore implements HistoryStore {
     return { run: withoutPersonTicks(run), state, dir };
   }
 
-  private startFile(runName: string): string {
+  private startFile(runName: string, suffix = ".json"): string {
     if (!runName || runName.includes("/") || runName.includes("\\") || runName.startsWith(".")) throw new Error(`Bad run name: ${runName}`);
-    return join(this.dir, "starts", `${runName}.json`);
+    return join(this.dir, "starts", `${runName}${suffix}`);
   }
 
   writeStart(runName: string, start: ReleaseStart): void {
@@ -234,5 +248,26 @@ export class LocalHistoryStore implements HistoryStore {
     }
     const raw = readJson(file) as ReleaseStart | undefined;
     return raw && typeof raw === "object" && Array.isArray(raw.checks) ? raw : undefined;
+  }
+
+  writeMasterStart(runName: string, s: MasterStart): void {
+    const file = this.startFile(runName, ".master.json");
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, JSON.stringify(s, null, 2) + "\n");
+  }
+
+  removeMasterStart(runName: string): void {
+    rmSync(this.startFile(runName, ".master.json"), { force: true });
+  }
+
+  readMasterStart(runName: string): MasterStart | undefined {
+    let file: string;
+    try {
+      file = this.startFile(runName, ".master.json");
+    } catch {
+      return undefined;
+    }
+    const raw = readJson(file) as MasterStart | undefined;
+    return raw && typeof raw === "object" && Array.isArray(raw.items) ? raw : undefined;
   }
 }

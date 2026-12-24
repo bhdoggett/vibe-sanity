@@ -216,3 +216,15 @@ test("list gives the commits a run was checked at, and survives a damaged saved 
   writeFileSync(join(root, "runs", "damaged", "run.json"), JSON.stringify({ ...makeRun([]), created_at: "2027-01-01T00:00:00Z", sections: damaged }));
   assert.deepEqual(store.list().map((r) => r.checked_at), [[C1], [C2]]);
 });
+
+test("master start round-trips and is removable", () => {
+  const store = new LocalHistoryStore(tmp());
+  assert.equal(store.readMasterStart("f-1"), undefined);
+  const s = { path: "/m.md", sha256: "ab", repo: "app", repos: { app: { commit: C1 } }, items: [{ id: "a", text: "t", steps: ["s"], repo: "app", uses: ["b"] }] };
+  store.writeMasterStart("f-1", s);
+  assert.deepEqual(store.readMasterStart("f-1"), s);
+  assert.equal(store.readStart("f-1"), undefined);
+  store.removeMasterStart("f-1");
+  assert.equal(store.readMasterStart("f-1"), undefined);
+  store.removeMasterStart("f-1");
+});
