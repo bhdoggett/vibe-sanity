@@ -136,7 +136,9 @@ whose work is not in the last tag (the next release may need them), and
 those an existing release run was started from. Work that was squashed or
 rebased on the way in is recognised by its changes. When that can't be told
 for sure (the same lines were edited again later, or git is older than 2.38),
-the run stays.
+the run stays. Git drops a deleted branch's commits after some weeks, and then
+nothing shows whether the work shipped: `clean` keeps those runs and says how
+many, and `--gone` deletes them too.
 
 ## Release runs
 

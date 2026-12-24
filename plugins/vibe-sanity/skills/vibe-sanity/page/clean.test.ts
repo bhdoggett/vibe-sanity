@@ -113,7 +113,8 @@ test("clean keeps saved runs since the last tag: the next release run needs them
   git(s.repo, {}, "tag", "v1");
   savedRun(s, "a", 1, 120);
   const unreleased = savedRun(s, "b", 2, 90);
-  assert.equal(s.clean("--keep", "0").code, 0);
+  // Git has neither commit, so only the dates are left to go by.
+  assert.equal(s.clean("--keep", "0", "--gone").code, 0);
   assert.deepEqual(s.saved(), [unreleased]);
 });
 
@@ -359,4 +360,77 @@ test("clean keeps the saved run of a PR taken out again by hand before the last 
   s.g("tag", "v1");
   assert.equal(s.clean("--keep", "0").code, 0);
   assert.deepEqual(s.saved(), [feat]);
+});
+
+/** Makes git drop every commit no branch or tag holds, as it does by itself weeks after a branch is deleted. */
+function dropCommits(s: ReturnType<typeof shipping>) {
+  s.g("reflog", "expire", "--expire=now", "--expire-unreachable=now", "--all");
+  s.g("gc", "-q", "--prune=now");
+}
+
+test("clean keeps a saved run whose commits git has dropped, says so, and deletes it with --gone", () => {
+  for (const what of ["all", "the later one"]) {
+    const s = shipping();
+    s.g("checkout", "-q", "-b", "feat");
+    const began = s.commit("a.txt", s.edit([30, "feature"]), "one");
+    if (what !== "all") {
+      s.g("checkout", "-q", "main");
+      s.g("merge", "-q", "--no-ff", "feat");
+      s.g("checkout", "-q", "feat");
+    }
+    const feat = s.save("feat", began, s.commit("b.txt", "more\n", "two"));
+    s.g("checkout", "-q", "main");
+    s.commit("c.txt", "c\n", "release");
+    s.g("tag", "v1");
+    s.g("branch", "-D", "feat");
+    dropCommits(s);
+    const r = s.clean("--keep", "0");
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual(s.saved(), [feat], what);
+    assert.match(r.out, /Kept 1 saved run whose commits git no longer has.*--gone/, what);
+    assert.equal(s.clean("--keep", "0", "--gone", "--days", "150").code, 0);
+    assert.deepEqual(s.saved(), [feat], "--gone still follows --days");
+    const gone = s.clean("--keep", "0", "--gone");
+    assert.deepEqual(s.saved(), [], what);
+    assert.doesNotMatch(gone.out, /Kept/);
+  }
+});
+
+test("clean keeps the saved run of a PR that a merge driver would leave out", () => {
+  for (const driver of ["ours", "union", "default"]) {
+    const s = shipping();
+    if (driver !== "default") s.commit(".gitattributes", `a.txt merge=${driver}\n`, "attributes");
+    s.g("checkout", "-q", "-b", "feat");
+    // Taking a line out: a union merge puts it back when main edited it.
+    const text = driver === "union" ? s.edit().replace("line 30\n", "") : s.edit([30, "feature"]);
+    const feat = s.save("feat", s.commit("a.txt", text, "one"));
+    s.g("checkout", "-q", "main");
+    s.commit("a.txt", s.edit([30, driver === "union" ? "line 30 edited" : "line 30"], [5, "other"]), "other");
+    s.g("tag", "v1");
+    if (driver !== "union") s.g("config", "merge.keepours.driver", "true");
+    if (driver === "ours") s.g("config", "merge.ours.driver", "true");
+    if (driver === "default") s.g("config", "merge.default", "keepours");
+    assert.equal(s.clean("--keep", "0").code, 0);
+    assert.deepEqual(s.saved(), [feat], driver);
+  }
+});
+
+test("clean keeps the run of a PR whose checked commit was copied into the tag while the rest of it was not", () => {
+  for (const state of ["open", "merged, branch deleted"]) {
+    const s = shipping();
+    s.g("checkout", "-q", "-b", "feat");
+    const one = s.commit("a.txt", s.edit([30, "feature"]), "one");
+    const feat = s.save("feat", one);
+    s.commit("b.txt", "more\n", "two");
+    s.g("checkout", "-q", "main");
+    s.commit("c.txt", "c\n", "other work");
+    s.g("cherry-pick", one);
+    s.g("tag", "v1");
+    if (state !== "open") {
+      s.g("merge", "-q", "--no-ff", "feat");
+      s.g("branch", "-D", "feat");
+    }
+    assert.equal(s.clean("--keep", "0").code, 0);
+    assert.deepEqual(s.saved(), [feat], state);
+  }
 });

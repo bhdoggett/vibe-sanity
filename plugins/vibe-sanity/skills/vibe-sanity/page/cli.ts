@@ -21,9 +21,10 @@
 //   node cli.ts render   <run> [--output <html>]
 //   node cli.ts history  save <run>                               copy a run into this repo's saved history
 //   node cli.ts history  list                                     the saved runs for this repo
-//   node cli.ts clean    [--days 30] [--keep 20] [--dry-run]      delete run folders and saved runs not used for --days;
+//   node cli.ts clean    [--days 30] [--keep 20] [--gone] [--dry-run]  delete run folders and saved runs not used for --days;
 //                             keeps each branch's newest run, runs being served, the newest --keep saved runs,
-//                             and saved runs a release run uses or the next release may need
+//                             and saved runs a release run uses or the next release may need;
+//                             --gone also takes saved runs whose commits git has dropped
 //   node cli.ts share    <run> [--pr <number>] [--dry-run] [--upload-evidence]
 //
 // serve, render, report and share validate the whole run.json first and

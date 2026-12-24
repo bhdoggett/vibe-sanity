@@ -66,6 +66,16 @@ export function commitsInRange(root: string, from: string, to: string): string[]
 }
 
 /**
+ * Options that make every merge driver report a conflict. A driver such as
+ * `merge=ours` drops one side without a word, so work that is missing would
+ * look merged. `union` is built in; the others come from the git config.
+ */
+function noMergeDrivers(root: string): string[] {
+  const keys = (gitLines(root, "config", "--name-only", "--get-regexp", "^merge\\..*\\.driver$") ?? []).concat("merge.union.driver");
+  return [...new Set(keys)].flatMap((key) => ["-c", `${key}=false`]);
+}
+
+/**
  * Whether the work on a branch up to `tip` is in `target`, whatever commits
  * brought it there (a squash, a rebase): merging the branch would change
  * nothing. False when that can't be shown: later edits to the same lines make
@@ -77,7 +87,7 @@ export function workIsIn(root: string, tip: string, target: string): boolean {
   const tree = (commit: string) => git(root, "rev-parse", `${commit}^{tree}`);
   // A branch that changes nothing says nothing about whether it shipped.
   if (!base || tree(base) === tree(tip)) return false;
-  const merged = git(root, "merge-tree", "--write-tree", "--no-messages", target, tip);
+  const merged = git(root, ...noMergeDrivers(root), "merge-tree", "--write-tree", "--no-messages", target, tip);
   return merged !== null && merged === tree(target);
 }
 
@@ -89,6 +99,13 @@ export function branchTips(root: string, branch: string): string[] {
     const name = line.slice(sha.length + 1).replace(/^refs\/(heads|remotes\/[^/]+)\//, "");
     return name === branch ? [sha] : [];
   });
+}
+
+/** The tips of all local and remote branches, and HEAD, that have `sha` in their history. */
+export function tipsWith(root: string, sha: string): string[] {
+  const tips = gitLines(root, "for-each-ref", "--format=%(objectname)", "--contains", sha, "refs/heads", "refs/remotes") ?? [];
+  const head = resolveRef(root, "HEAD");
+  return [...new Set(head && isAncestor(root, sha, head) ? [...tips, head] : tips)];
 }
 
 /** The commit of the nearest tag at or behind HEAD, or null when there is none. */

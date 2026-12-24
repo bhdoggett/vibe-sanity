@@ -195,9 +195,11 @@ runs for them:
    skipped, so an old run from a reused branch name (`fix-typo`, `deps`)
    doesn't come in. A PR verified before `<ref>` but merged after it still
    comes in. A squashed or rebased branch counts as in `<ref>` when its
-   changes are found there. Only when the run's commit no longer exists locally (a deleted,
-   squash-merged branch) does the date decide: runs created before `<ref>`'s
-   commit date are skipped.
+   changes are found there. When the
+   run's commits no longer exist locally (a deleted, squash-merged branch) and
+   it was created before `<ref>`'s commit date, or when only a copy of its
+   changes is in `<ref>`, it comes in only if its branch has no other saved run
+   that does. Its checks then run again unless the carry-over rule allows them.
 5. **Release runs are never used as a source**, only PR runs (a run without
    `since`). A release run's own re-checks don't feed a later release in v1.
    Running `init --since` again on a newer HEAD starts again from the PR runs.

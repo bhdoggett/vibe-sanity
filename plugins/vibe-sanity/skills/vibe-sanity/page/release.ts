@@ -6,7 +6,7 @@
 import { copyFileSync, existsSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { carryDecision, newestResult } from "./carry.ts";
-import { branchTips, commitDate, commitExists, commitsInRange, isAncestor, mergeMessages, originUrl, pathsDirty, workIsIn } from "./git.ts";
+import { branchTips, commitDate, commitExists, commitsInRange, isAncestor, mergeMessages, originUrl, pathsDirty, tipsWith, workIsIn } from "./git.ts";
 import type { HistoryStore, ReleaseStart, SavedRunInfo, StartCheck } from "./history.ts";
 import { detectHost, hostFor, matchPrs } from "./prhost.ts";
 import { allRunItems, insideRun, sha256File } from "./run.ts";
@@ -69,22 +69,32 @@ async function hostPrs(root: string, since: string, range: string[], env: NodeJS
 }
 
 /**
- * Whether a saved run may be one a release run since `sinceSha` starts from:
- * a PR run (never a release run) not already in that commit. Decided by
- * ancestry: a PR verified before the since commit but merged after it still
- * counts. A squash or rebase merge leaves the run's commits out of that
- * history, so then the changes themselves decide. All the commits the run
- * was checked at must be in, by themselves or as part of a later commit of the
- * branch: work often goes on after the run began. Only when the run's commit
- * is not in this repo does its date decide.
+ * Whether the work a saved PR run checked is in the commit `sinceSha`:
+ *
+ * - "yes": all its commits are in that history.
+ * - "copied": a squash, rebase or cherry-pick brought the changes in, and no
+ *   branch that has the run's own commits holds more than that.
+ * - "no": some of it is not there, or that can't be shown.
+ * - "unknown": git no longer has all the commits, as happens some weeks after
+ *   a branch is deleted, and the run began before `sinceSha`.
+ *
+ * Its date alone never makes it "yes": a PR verified before the since commit
+ * may have been merged after it.
  */
-export function mayComeAfter(root: string, info: SavedRunInfo, sinceSha: string): boolean {
-  if (info.release) return false;
-  if (!commitExists(root, info.commit)) return time(info.created_at) >= time(commitDate(root, sinceSha));
-  const open = [...new Set([info.commit, ...info.checked_at])].filter((sha) => commitExists(root, sha) && !isAncestor(root, sha, sinceSha));
-  if (open.length === 0) return false;
-  const landed = [...new Set([...open, ...branchTips(root, info.branch)])].filter((sha) => workIsIn(root, sha, sinceSha));
-  return !open.every((sha) => landed.some((tip) => isAncestor(root, sha, tip)));
+export function hasShipped(root: string, info: SavedRunInfo, sinceSha: string): "yes" | "copied" | "no" | "unknown" {
+  const commits = [...new Set([info.commit, ...info.checked_at])];
+  const there = commits.filter((sha) => commitExists(root, sha));
+  const open = there.filter((sha) => !isAncestor(root, sha, sinceSha));
+  if (open.length > 0) {
+    // Work often goes on after the run began, so a commit may have come in as part of a later one.
+    const landed = [...new Set([...open, ...branchTips(root, info.branch)])].filter((sha) => workIsIn(root, sha, sinceSha));
+    if (!open.every((sha) => landed.some((tip) => isAncestor(root, sha, tip)))) return "no";
+    // Only a part was copied: the rest is still on a branch, or came in later.
+    const tips = new Set(open.flatMap((sha) => tipsWith(root, sha)));
+    if ([...tips].some((tip) => !landed.includes(tip) && !workIsIn(root, tip, sinceSha))) return "no";
+  }
+  if (there.length < commits.length) return time(info.created_at) >= time(commitDate(root, sinceSha)) ? "no" : "unknown";
+  return open.length > 0 ? "copied" : "yes";
 }
 
 /** The PRs merged in `since..head`, and the saved runs for them. */
@@ -111,8 +121,11 @@ export async function findSources(
   }
 
   // Not from before the since commit, so a reused branch name from before
-  // doesn't come in.
-  const saved = store.list().filter((i) => mayComeAfter(root, i, sinceSha));
+  // doesn't come in. When that can't be told, only for a branch with no other
+  // run: checks that may be too many are better than none.
+  const all = store.list().filter((i) => !i.release).map((info) => ({ info, shipped: hasShipped(root, info, sinceSha) }));
+  const sure = new Set(all.filter((r) => r.shipped === "no").map((r) => r.info.branch));
+  const saved = all.filter((r) => r.shipped === "no" || (r.shipped !== "yes" && !sure.has(r.info.branch))).map((r) => r.info);
 
   // Saved runs whose commit landed in the range as it is (a fast-forward).
   const ancestors: string[] = [];

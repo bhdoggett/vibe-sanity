@@ -170,7 +170,7 @@ $CLI report   <run>
 $CLI render   <run> [--output <html>]                 a static page, no saving back
 $CLI history  save <run>                              copy a run into this repo's saved history
 $CLI history  list                                    the saved runs for this repo
-$CLI clean    [--days 30] [--keep 20] [--dry-run]     delete old runs and saved runs; only when asked
+$CLI clean    [--days 30] [--keep 20] [--gone] [--dry-run]   delete old runs and saved runs; only when asked
 $CLI share    <run> [--dry-run] [--upload-evidence [--public]] [--pr <n>]
 ```
 

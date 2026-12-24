@@ -711,3 +711,33 @@ test("findSources leaves out the run of a squash-merged PR already in the since 
   const s = await findSources(root, first.sha, second.sha, store, { ...NO_HOST_ENV, VIBE_SANITY_GH: gh });
   assert.deepEqual(s.runs.map((r) => r.name), [second.name]);
 });
+
+test("findSources brings in a run it can't place when the PR has no other, and carries nothing from it", async () => {
+  const root = mkdtempSync(join(tmpdir(), "vs-rel-"));
+  git(root, "init", "-q", "-b", "main");
+  commitFile(root, "README", "readme\n");
+  git(root, "checkout", "-q", "-b", "feat");
+  const tip = commitFile(root, "one", "x\n");
+  const store = newStore();
+  const item = (id: string, commit: string): RunItem => ({ id, text: id, origin: "review", status: "pass", paths: ["one"], evidence: [{ kind: "code", origin: "verifier", summary: "s", text: "t", commit }] });
+  const old = saveSnapshot(store, snapRun("feat", tip, [item("a", tip)], { created_at: "2020-01-01T00:00:00.000Z" }));
+  git(root, "checkout", "-q", "main");
+  const since = commitFile(root, "two", "x\n");
+  git(root, "merge", "-q", "--squash", "feat");
+  git(root, "commit", "-q", "-m", "Feat (#3)");
+  const head = git(root, "rev-parse", "HEAD");
+  git(root, "branch", "-q", "-D", "feat");
+  git(root, "reflog", "expire", "--expire=now", "--expire-unreachable=now", "--all");
+  git(root, "gc", "-q", "--prune=now");
+  git(root, "remote", "add", "origin", "git@github.com:acme/app.git");
+  const env = { ...NO_HOST_ENV, VIBE_SANITY_GH: fakeGh([{ number: 3, title: "Feat", headRefName: "feat", mergeCommit: { oid: head } }]) };
+
+  const s = await findSources(root, since, head, store, env);
+  assert.deepEqual(s.runs.map((r) => r.name), [old]);
+  const { run } = buildRelease(newRun({ title: "R", branch: "main", commit: head, dirty: false }), mkdtempSync(join(tmpdir(), "vs-out-")), since, s, root);
+  assert.deepEqual(allRunItems(run).map((i) => [i.id, i.status, i.carried]), [["a", undefined, undefined]]);
+
+  // With a run that surely belongs to the PR, the doubtful one is an older branch of the same name.
+  const sure = saveSnapshot(store, snapRun("feat", "9".repeat(40), [item("b", head)]));
+  assert.deepEqual((await findSources(root, since, head, store, env)).runs.map((r) => r.name), [sure]);
+});

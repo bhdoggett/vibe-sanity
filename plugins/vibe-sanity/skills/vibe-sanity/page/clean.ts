@@ -11,11 +11,11 @@ import { basename, join } from "node:path";
 import { type Args, beingServed, RUNS_DIR } from "./commands.ts";
 import { gitState, latestTagCommit, worktrees } from "./git.ts";
 import { type HistoryStore, storeFor } from "./history.ts";
-import { mayComeAfter } from "./release.ts";
+import { hasShipped } from "./release.ts";
 import type { Run } from "./run.ts";
 
 const DAY = 86_400_000;
-const USAGE = "usage: cli.ts clean [--days <n>] [--keep <n>] [--dry-run]";
+const USAGE = "usage: cli.ts clean [--days <n>] [--keep <n>] [--gone] [--dry-run]";
 
 interface Folder {
   name: string;
@@ -74,11 +74,12 @@ function oldRunFolders(runsDir: string, cutoff: number): { old: Folder[]; unread
 }
 
 /**
- * Old saved runs: not among the newest `keep`, not one the next release run
- * may start from (by the rule `init --since <last tag>` uses), and not the source of a release run
- * that is recent or whose folder still exists in a worktree.
+ * Old saved runs: not among the newest `keep`, not one with work that is not in
+ * the last tag, and not the source of a release run that is recent or whose
+ * folder still exists in a worktree. `unknown` holds those whose commits git
+ * has dropped, so it can't say whether the work is in the tag.
  */
-function oldSavedRuns(store: HistoryStore, root: string, keep: number, cutoff: number): Folder[] {
+function oldSavedRuns(store: HistoryStore, root: string, keep: number, cutoff: number): { old: Folder[]; unknown: Folder[] } {
   const tag = latestTagCommit(root);
   const trees = worktrees(root);
   const needed = new Set<string>();
@@ -86,15 +87,18 @@ function oldSavedRuns(store: HistoryStore, root: string, keep: number, cutoff: n
     const inUse = trees === null || trees.some((tree) => existsSync(join(tree, RUNS_DIR, name)));
     if (inUse || written >= cutoff) for (const check of start.checks) needed.add(check.source_run);
   }
+  const old: Folder[] = [];
+  const unknown: Folder[] = [];
   const all = store.list();
-  return all
-    .slice(0, Math.max(0, all.length - keep))
-    .filter((info) => !needed.has(info.name) && !(tag && mayComeAfter(root, info, tag)))
-    .map((info) => {
-      const dir = store.read(info.name)!.dir;
-      return { name: info.name, dir, used: lastUsed(dir, info.created_at) };
-    })
-    .filter((f) => f.used < cutoff);
+  for (const info of all.slice(0, Math.max(0, all.length - keep))) {
+    if (needed.has(info.name)) continue;
+    const dir = store.read(info.name)!.dir;
+    const used = lastUsed(dir, info.created_at);
+    if (used >= cutoff) continue;
+    const shipped = tag && !info.release ? hasShipped(root, info, tag) : "yes";
+    if (shipped !== "no") (shipped === "unknown" ? unknown : old).push({ name: info.name, dir, used });
+  }
+  return { old, unknown };
 }
 
 /** A whole number of 0 or more, or null: a slip must never read as 0 and delete everything. */
@@ -107,7 +111,7 @@ function count(args: Args, name: string, fallback: number): number | null {
 export function cmdClean(args: Args): number {
   const days = count(args, "days", 30);
   const keep = count(args, "keep", 20);
-  const unknown = Object.keys(args.flags).filter((f) => !["days", "keep", "dry-run"].includes(f));
+  const unknown = Object.keys(args.flags).filter((f) => !["days", "keep", "gone", "dry-run"].includes(f));
   if (days === null || keep === null || unknown.length || args.positional.length || args.rest.length) {
     console.error(USAGE);
     return 2;
@@ -116,7 +120,9 @@ export function cmdClean(args: Args): number {
   const { root } = gitState(process.cwd());
   const cutoff = Date.now() - days * DAY;
   const { old, unreadable } = oldRunFolders(join(root, RUNS_DIR), cutoff);
-  const saved = oldSavedRuns(storeFor(root), root, keep, cutoff);
+  const gone = args.flags.gone === true;
+  const found = oldSavedRuns(storeFor(root), root, keep, cutoff);
+  const saved = gone ? [...found.old, ...found.unknown] : found.old;
 
   let bytes = 0;
   const each = (heading: string, folders: Folder[]) => {
@@ -132,6 +138,9 @@ export function cmdClean(args: Args): number {
   each("Saved runs:", saved);
   if (unreadable.length) console.log(`Left alone: ${unreadable.join(", ")} (no readable run.json)`);
   const plural = (n: number, what: string) => `${n} ${what}${n === 1 ? "" : "s"}`;
+  if (!gone && found.unknown.length) {
+    console.log(`Kept ${plural(found.unknown.length, "saved run")} whose commits git no longer has, so whether the work shipped is unknown. --gone takes these too.`);
+  }
   console.log(`${dry ? "Would delete" : "Deleted"} ${plural(old.length, "run folder")} and ${plural(saved.length, "saved run")}, ${sizeText(bytes)}.`);
   return 0;
 }
