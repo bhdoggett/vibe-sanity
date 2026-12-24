@@ -54,7 +54,8 @@ export interface MasterStart {
   sha256: string;
   repo: string;
   repos: Record<string, MasterRepoState>;
-  items: { id: string; text: string; steps?: string[]; repo?: string; uses?: string[] }[];
+  /** `master_id` is the id in the master file, set only when the run renamed it. */
+  items: { id: string; master_id?: string; text: string; steps?: string[]; repo?: string; uses?: string[] }[];
 }
 
 export interface HistoryStore {

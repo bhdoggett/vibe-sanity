@@ -787,3 +787,30 @@ test("a check a person marked as a problem comes into a release run to run again
     }
   }
 });
+
+test("init --since <ref> --master has both release sections and master sections", () => {
+  const r = githubRepo();
+  const data = mkdtempSync(join(tmpdir(), "vs-data-"));
+  const store = storeFor(r.root, { VIBE_SANITY_DATA: data });
+  savePrRuns(store, r);
+  const master = {
+    schema_version: 1, app: "demo", repos: [{ name: "demo" }],
+    areas: [{ heading: "Core", items: [{ id: "lock-route", text: "Master lock", added: { on: "2026-01-01", from: "bootstrap" } }] }],
+  };
+  const file = join(mkdtempSync(join(tmpdir(), "vs-m-")), "m.json");
+  writeFileSync(file, JSON.stringify(master));
+  const res = cli(r.root, { VIBE_SANITY_DATA: data, VIBE_SANITY_GH: r.gh, VIBE_SANITY_CONFIG: mkdtempSync(join(tmpdir(), "vs-c-")) }, "init", "--since", "v1", "--master", file);
+  assert.equal(res.code, 0, res.err);
+  assert.match(res.err, /Master checklist: 1 items/);
+  const run = JSON.parse(readFileSync(join(res.out.trim(), "run.json"), "utf8"));
+  const headings: string[] = run.sections.map((s: { heading: string }) => s.heading);
+  assert.ok(headings.length > 1 && headings[headings.length - 1] === "Master: Core");
+  assert.ok(headings.slice(0, -1).every((h) => !h.startsWith("Master")));
+  // The master id collided with a release item: renamed in the run, original kept.
+  const ids = allRunItems(run).map((i) => i.id);
+  assert.ok(ids.includes("lock-route-master"));
+  assert.deepEqual(run.master.ids, ["lock-route"]);
+  const start = storeFor(r.root, { VIBE_SANITY_DATA: data }).readMasterStart(runFolderName("main", r.head));
+  assert.deepEqual(start?.items[0].id, "lock-route-master");
+  assert.equal(start?.items[0].master_id, "lock-route");
+});
