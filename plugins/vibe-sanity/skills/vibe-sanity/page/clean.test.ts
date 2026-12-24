@@ -434,3 +434,20 @@ test("clean keeps the run of a PR whose checked commit was copied into the tag w
     assert.deepEqual(s.saved(), [feat], state);
   }
 });
+
+test("clean keeps the run of a PR partly copied into the tag when its branch was rebased since", () => {
+  const s = shipping();
+  s.g("checkout", "-q", "-b", "feat");
+  const one = s.commit("a.txt", s.edit([30, "feature"]), "one");
+  const feat = s.save("feat", one);
+  s.g("checkout", "-q", "main");
+  s.commit("c.txt", "c\n", "other work");
+  s.g("cherry-pick", one);
+  s.g("tag", "v1");
+  s.g("checkout", "-q", "feat");
+  s.g("rebase", "-q", "main");
+  s.commit("b.txt", "more\n", "two");
+  s.g("checkout", "-q", "main");
+  assert.equal(s.clean("--keep", "0").code, 0);
+  assert.deepEqual(s.saved(), [feat]);
+});

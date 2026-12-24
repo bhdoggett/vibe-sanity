@@ -9,7 +9,7 @@
 import { existsSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
 import { type Args, beingServed, RUNS_DIR } from "./commands.ts";
-import { gitState, latestTagCommit, worktrees } from "./git.ts";
+import { branchTips, gitState, isAncestor, latestTagCommit, workIsIn, worktrees } from "./git.ts";
 import { type HistoryStore, storeFor } from "./history.ts";
 import { hasShipped } from "./release.ts";
 import type { Run } from "./run.ts";
@@ -96,7 +96,9 @@ function oldSavedRuns(store: HistoryStore, root: string, keep: number, cutoff: n
     const used = lastUsed(dir, info.created_at);
     if (used >= cutoff) continue;
     const shipped = tag && !info.release ? hasShipped(root, info, tag) : "yes";
-    if (shipped !== "no") (shipped === "unknown" ? unknown : old).push({ name: info.name, dir, used });
+    // A copy may be only part of a PR whose branch was rebased since: wait until the branch has shipped too.
+    const more = tag && shipped === "copied" && branchTips(root, info.branch).some((tip) => !isAncestor(root, tip, tag) && !workIsIn(root, tip, tag));
+    if (shipped !== "no" && !more) (shipped === "unknown" ? unknown : old).push({ name: info.name, dir, used });
   }
   return { old, unknown };
 }
