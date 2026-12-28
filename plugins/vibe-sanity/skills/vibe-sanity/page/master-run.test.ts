@@ -139,3 +139,15 @@ test("init --repo <dir> keeps its meaning", () => {
   assert.equal(r.code, 0, r.err);
   assert.ok(r.out.trim().startsWith(join(a, ".vibe-sanity", "runs")));
 });
+
+test("report holds back a tick on an item whose repo is unknown, and prints no local path", () => {
+  const { a } = setup();
+  const dir = cli(a, "init", "--master").out.trim();
+  writeFileSync(join(dir, "page-state.json"), JSON.stringify({ login: { done: true } }));
+  const r = cli(a, "report", dir);
+  assert.equal(r.code, 0, r.err);
+  assert.ok(r.out.includes("person: checked, but repo api unknown"), r.out);
+  assert.ok(r.out.includes("Master checklist (demo): 0 of 2 passed, 0 failed, 2 need a person."), r.out);
+  assert.ok(r.out.includes("Master file `vibe-sanity.master.json` (sha256 `"), r.out);
+  assert.ok(!r.out.includes(a), r.out);
+});

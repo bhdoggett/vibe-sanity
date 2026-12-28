@@ -543,7 +543,13 @@ test("report counts master items and names repo commits", () => {
   ], { master: master({ web: { dir: "/w", commit: C1, dirty: false }, api: {} }) });
   const md = reportMarkdown(buildReport(run, {}, C1, false));
   assert.ok(md.includes("Master checklist (Acme): 1 of 3 passed, 1 failed, 1 need a person."), md);
-  assert.ok(md.includes("Master file `/a/vibe-sanity.master.json` (sha256 `abcdef012345`); repos: web `1111111`, api unknown"), md);
+  // Never the absolute path: share posts this on the PR.
+  assert.ok(md.includes("Master file `vibe-sanity.master.json` (sha256 `abcdef012345`); repos: web `1111111`, api unknown"), md);
+  assert.ok(!md.includes("/a/"), md);
+  const at = (root: string) => reportMarkdown(buildReport(run, {}, C1, false, { root }));
+  assert.ok(at("/").includes("Master file `a/vibe-sanity.master.json`"), "relative inside the repo");
+  assert.ok(at("/b").includes("Master file `vibe-sanity.master.json`"), "name only outside it");
+  assert.ok(!at("/b").includes("/a/"));
   assert.ok(md.indexOf("Master checklist (Acme)") > md.indexOf("not covered"), "after the bold summary");
   assert.ok(!md.includes("starting set is missing"));
   assert.ok(reportMarkdown(buildReport(run, {}, C1, false, { startMissing: true })).includes("starting set is missing"));
@@ -569,6 +575,14 @@ test("a verifier pass whose repo moved since is not reported as passed", () => {
   const rep = buildReport(run, {}, C1, false, { blocked: () => ["web moved from 1111111 to 2222222"] });
   assert.equal(rep.items[0].bucket, "needs_person");
   assert.equal(rep.items[0].decidedBy, "verifier: pass, but repo web moved from 1111111 to 2222222");
+});
+
+test("an unticked or note-only state on a held pass is not reported as checked", () => {
+  const run = makeRun([masterItem("m1", { status: "pass", evidence: [ev("http")] })], { master: master({ web: {} }) });
+  for (const m1 of [{ done: false }, { note: "hm" }]) {
+    const rep = buildReport(run, { m1 }, C1, false, { blocked: () => ["web unknown"] });
+    assert.equal(rep.items[0].decidedBy, "verifier: pass, but repo web unknown");
+  }
 });
 
 test("promotion ticks don't change the report", () => {

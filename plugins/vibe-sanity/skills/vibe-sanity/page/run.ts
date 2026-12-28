@@ -15,7 +15,7 @@
  */
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
-import { extname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { AgentResult, Checklist, Item, PageState } from "./checklist.ts";
 import { redact } from "./redact.ts";
 
@@ -532,6 +532,8 @@ export interface Report {
   headDirty: boolean;
   /** A master run whose starting set is gone, so its check was weaker. */
   startMissing?: boolean;
+  /** The master file as the report may name it: never an absolute path. */
+  masterFile?: string;
   items: ReportItem[];
   /** `carried` and `after_release` are only present when there are some, so other reports are unchanged. */
   counts: Record<Exclude<Bucket, "carried" | "after_release">, number> & {
@@ -556,10 +558,11 @@ export function buildReport(
   state: PageState,
   head: string,
   headDirty: boolean,
-  opts: { repo?: string; blocked?: (item: RunItem) => string[]; startMissing?: boolean } = {},
+  opts: { repo?: string; root?: string; blocked?: (item: RunItem) => string[]; startMissing?: boolean } = {},
 ): Report {
   const items: ReportItem[] = [];
   const byId = pageStateForRun(run, state);
+  let heldTicks = 0;
   for (const s of run.sections) {
     for (const item of s.items) {
       // The page stores each item under its id.
@@ -580,7 +583,8 @@ export function buildReport(
       const held = bucket === "passed" ? opts.blocked?.(item) ?? [] : [];
       if (held.length) {
         bucket = "needs_person";
-        decidedBy = `${person ? "person: checked" : decidedBy}, but ${held.map((h) => `repo ${h}`).join(", ")}`;
+        if (person?.done) heldTicks++;
+        decidedBy = `${person?.done ? "person: checked" : decidedBy}, but ${held.map((h) => `repo ${h}`).join(", ")}`;
       }
       items.push({
         item,
@@ -599,6 +603,7 @@ export function buildReport(
     head,
     headDirty,
     ...(opts.startMissing ? { startMissing: true } : {}),
+    ...(run.master ? { masterFile: shownPath(run.master.path, opts.root) } : {}),
     items,
     counts: {
       failed: count("failed"),
@@ -610,7 +615,7 @@ export function buildReport(
       not_covered: run.not_covered.length,
       total: items.length,
       // A tick held back by a blocked repo decided nothing.
-      person_checked: items.filter((i) => i.decidedBy.startsWith("person") && !i.decidedBy.includes(", but repo ")).length,
+      person_checked: items.filter((i) => i.decidedBy.startsWith("person")).length - heldTicks,
     },
   };
 }
@@ -656,6 +661,12 @@ function reportLine(r: ReportItem, link: EvidenceLink): string {
   return parts.join("\n");
 }
 
+/** A path for a report others read: relative inside the repo at `root`, else the file name only. */
+function shownPath(path: string, root?: string): string {
+  const rel = root ? relative(root, path) : "";
+  return rel && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel) ? rel : basename(path);
+}
+
 /** The master checklist's own count, its file and the commits it ran against; nothing without one. */
 function masterLines(rep: Report): string[] {
   const m = rep.run.master;
@@ -668,7 +679,7 @@ function masterLines(rep: Report): string[] {
   return [
     `Master checklist (${m.app}): ${count("passed")} of ${rows.length} passed, ${count("failed")} failed, ${count("needs_person")} need a person.`,
     "",
-    `Master file \`${m.path}\` (sha256 \`${m.sha256.slice(0, 12)}\`); repos: ${repos.join(", ")}`,
+    `Master file \`${rep.masterFile}\` (sha256 \`${m.sha256.slice(0, 12)}\`); repos: ${repos.join(", ")}`,
     "",
     ...(rep.startMissing
       ? ["**Weaker check:** the master checklist's starting set is missing, so items were checked against run.json's own list of ids, not their starting wording.", ""]

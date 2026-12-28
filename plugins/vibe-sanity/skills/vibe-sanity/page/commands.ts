@@ -660,6 +660,7 @@ export function reportOpts(dir: string, run: Run, repo?: string) {
   const { root } = gitStateOrNone(dir);
   return {
     repo,
+    root,
     blocked: (item: RunItem) => blockedReasons(run, item, root),
     startMissing: masterStartMissing(dir, run),
   };
