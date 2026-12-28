@@ -29,11 +29,11 @@ export type Status = (typeof STATUSES)[number];
 export const ITEM_ORIGINS = ["review", "found-in-review", "found-while-verifying"] as const;
 export type ItemOrigin = (typeof ITEM_ORIGINS)[number];
 
-export const EVIDENCE_KINDS = ["http", "recording", "screenshot", "command", "log", "code", "test", "person"] as const;
+export const EVIDENCE_KINDS = ["http", "recording", "screenshot", "command", "log", "code", "test"] as const;
 export type EvidenceKind = (typeof EVIDENCE_KINDS)[number];
 
-/** Who produced a piece of evidence. A person's evidence is their tick, kept in page-state.json. */
-export const EVIDENCE_ORIGINS = ["reviewer", "verifier", "runner", "implementer", "person"] as const;
+/** Who produced a piece of evidence. A person's tick is not evidence here: it stays in page-state.json. */
+export const EVIDENCE_ORIGINS = ["reviewer", "verifier", "runner", "implementer"] as const;
 export type EvidenceOrigin = (typeof EVIDENCE_ORIGINS)[number];
 
 export const SURFACES = ["ui", "api", "cli", "other"] as const;
@@ -136,8 +136,6 @@ export interface ValidateOptions {
   dir: string;
   /** Check that evidence files exist and match their sha256. Default true. */
   files?: boolean;
-  /** True when validating a store snapshot, which may hold a person's tick anywhere. */
-  snapshot?: boolean;
 }
 
 const ID = /^[a-z0-9][a-z0-9-]*$/;
@@ -197,7 +195,7 @@ export function validateRun(raw: unknown, opts: ValidateOptions): string[] {
     return problems;
   }
 
-  // Only a release run may carry a check or hold a person's tick.
+  // Only a release run may carry a check.
   const release = isText(run.since);
   const ids = new Set<string>();
   let count = 0;
@@ -242,17 +240,13 @@ export function validateRun(raw: unknown, opts: ValidateOptions): string[] {
         if (!EVIDENCE_KINDS.includes(e.kind)) return p(ew, `kind must be one of ${EVIDENCE_KINDS.join(", ")}`);
         kinds.add(e.kind);
         if (!EVIDENCE_ORIGINS.includes(e.origin)) p(ew, `origin must be one of ${EVIDENCE_ORIGINS.join(", ")}`);
-        if (e.origin === "person" && e.kind !== "person") p(ew, "origin person is only for person evidence");
-        if (e.kind === "person" && e.origin !== "person") p(ew, "person evidence must have origin person");
         if (!isText(e.summary)) p(ew, "summary is required");
         if (typeof e.commit !== "string" || !SHA.test(e.commit)) p(ew, "commit must be the git sha it was taken on");
         if (e.text !== undefined && typeof e.text !== "string") p(ew, "text must be text");
         if (typeof e.text === "string" && redact(e.text) !== e.text) p(ew, "text holds what looks like a secret; redact it");
         const fileKind = e.kind === "recording" || e.kind === "screenshot";
         if (fileKind && !isText(e.path)) p(ew, `${e.kind} evidence needs a path`);
-        const personal = e.kind === "person" || e.origin === "person";
-        if (personal && !opts.snapshot && (!it.carried || !release)) p(ew, "person evidence is only valid on a carried item in a release run");
-        if (!fileKind && e.kind !== "person" && !isText(e.path) && !isText(e.text)) p(ew, "needs text or a path");
+        if (!fileKind && !isText(e.path) && !isText(e.text)) p(ew, "needs text or a path");
         if (e.kind === "command" && (!isText(e.command) || typeof e.exit_code !== "number")) {
           p(ew, "command evidence needs command and exit_code; use `cli.ts run -- <command>`");
         }
@@ -347,11 +341,6 @@ function carriedFrom(c: Carried): string {
   return c.pr ? `PR #${c.pr}` : c.branch;
 }
 
-/** A carried item whose result is a person's tick from the earlier run. */
-function isCarriedTick(it: RunItem): boolean {
-  return !!it.carried && it.evidence.some((e) => e.kind === "person");
-}
-
 /** The details above the page's title: repo, PR or branch, commit, date, the release's start, and the round when there were several. */
 function runMeta(run: Run, repo?: string, pr?: number): string[] {
   return [
@@ -429,7 +418,7 @@ export function runToChecklist(run: Run, dir: string, head: string, opts: { repo
             gif: gif ? join(dir, gif.path!) : undefined,
             video: video ? join(dir, video.path!) : undefined,
             ...(it.carried ? { carried: `Carried over from ${carriedFrom(it.carried)}` } : {}),
-            ...(it.carried && (it.status === "pass" || isCarriedTick(it)) ? { startDone: true } : {}),
+            ...(it.carried && it.status === "pass" ? { startDone: true } : {}),
           }
           : undefined;
         return {
@@ -505,11 +494,7 @@ export function buildReport(run: Run, state: PageState, head: string, headDirty:
       if (person?.problem) [bucket, decidedBy] = ["failed", "person: problem"];
       else if (person?.done) [bucket, decidedBy] = ["passed", "person: checked"];
       else if (person?.skipped) [bucket, decidedBy] = ["skipped", "person: skipped"];
-      else if (isCarriedTick(item)) {
-        // The earlier run's tick holds until the person unticks it here.
-        if (person?.done === false) [bucket, decidedBy] = ["needs_person", "carried tick unticked"];
-        else [bucket, decidedBy] = ["carried", `person: checked on ${item.carried!.commit.slice(0, 7)} (carried over from ${carriedFrom(item.carried!)})`];
-      } else {
+      else {
         const st = item.status;
         bucket = st === "pass" ? (item.carried ? "carried" : "passed")
           : st === "fail" ? "failed" : st === "skip" ? "skipped" : st === "after_release" ? "after_release" : "needs_person";
@@ -567,17 +552,12 @@ function reportLine(r: ReportItem, link: EvidenceLink): string {
     r.mark.dirty ? "uncommitted changes" : "",
   ].filter(Boolean);
   let status = it.status ? STATUS_LABEL[it.status] : "not run";
-  const carriedTick = r.bucket === "carried" && isCarriedTick(it);
-  if (carriedTick) {
-    status = `ticked by a person on \`${it.carried!.commit.slice(0, 7)}\` (${carriedFrom(it.carried!)})`;
-  } else if (it.carried) {
+  if (it.carried) {
     status = it.status === "pass"
       ? `passed on \`${it.carried.commit.slice(0, 7)}\` (${carriedFrom(it.carried)})`
       : `${status}; carried over from ${carriedFrom(it.carried)}`;
   }
-  const decided = carriedTick ? status : r.decidedBy.startsWith("person")
-    ? r.decidedBy.includes("carried over") ? r.decidedBy : `${r.decidedBy}; verifier: ${status}`
-    : status;
+  const decided = r.decidedBy.startsWith("person") ? `${r.decidedBy}; verifier: ${status}` : status;
   const kinds = [...new Set(it.evidence.map((e) => e.kind))];
   const parts = [
     `- ${label ? `**${label}:** ` : ""}${it.text}`,

@@ -155,6 +155,11 @@ function readState(dir: string, run?: Run): PageState {
 
 // ---------- init ----------
 
+/** Removes what a run whose run.json is gone left behind: its ticks and report are not the new run's. Evidence stays. */
+function dropLeftovers(dir: string): void {
+  for (const file of ["page-state.json", "report.md", "finished"]) rmSync(join(dir, file), { force: true });
+}
+
 /** Creates the run folder for the current branch and commit, and prints its path. */
 export async function cmdInit(args: Args): Promise<number> {
   const g = gitState(str(args, "repo") ?? process.cwd());
@@ -170,6 +175,7 @@ export async function cmdInit(args: Args): Promise<number> {
     return 0;
   }
   const title = str(args, "title") ?? `${g.branch} — verification`;
+  dropLeftovers(dir);
   writeRaw(dir, newRun({ title, branch: g.branch, commit: g.commit, dirty: g.dirty }));
   console.log(dir);
   if (g.dirty) console.error("Note: the tree has uncommitted changes; the report will say so.");
@@ -217,6 +223,7 @@ async function initRelease(args: Args, g: GitState): Promise<number> {
     const base = newRun({ title, branch: g.branch, commit: g.commit, dirty: g.dirty });
     ({ run, start } = buildRelease(base, dir, ref, sources, g.root));
     store.writeStart(name, start);
+    dropLeftovers(dir);
     writeRaw(dir, run);
   } catch (e) {
     if (existed) {
@@ -622,6 +629,12 @@ const alive = (pid: number): boolean => {
   }
 };
 
+/** Whether a live process claims to serve the run in `dir`. */
+export function beingServed(dir: string): boolean {
+  const info = readServing(join(dir, "serving.json"));
+  return info !== null && alive(info.pid);
+}
+
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /**
@@ -747,6 +760,18 @@ async function serveRun(dir: string, args: Args, agent: string, servingFile: str
   };
   reread();
   const current = () => reread() ?? run;
+  // A run is its folder and when it began. A folder removed, or made again for
+  // another run, must not get this run's ticks. While run.json is mid-edit
+  // (unreadable), nothing says it was replaced.
+  const began = run.created_at;
+  const gone = (): boolean => {
+    if (!existsSync(runFile)) return true;
+    try {
+      return readRaw(dir).created_at !== began;
+    } catch {
+      return false;
+    }
+  };
   const { how } = await servePage({
     list: runToChecklist(run, dir, g.commit, { repo, pr }),
     reload: () => {
@@ -754,6 +779,7 @@ async function serveRun(dir: string, args: Args, agent: string, servingFile: str
       return fresh ? runToChecklist(fresh, dir, g.commit, { repo, pr }) : null;
     },
     agent,
+    gone,
     initial: readState(dir, run),
     port: str(args, "port") !== undefined ? Number(str(args, "port")) : undefined,
     open: !args.flags["no-open"],
@@ -775,6 +801,10 @@ async function serveRun(dir: string, args: Args, agent: string, servingFile: str
       if (finished) saveOrWarn(dir);
     },
   });
+  if (how === "gone") {
+    console.error(`Stopped serving ${dir}: its run folder was removed or replaced by another run; nothing more was saved.`);
+    return 1;
+  }
   const end = gitStateOrNone(dir);
   console.log(serveSummary(how, buildReport(current(), readState(dir, run), end.commit, end.dirty).counts, join(dir, "report.md")));
   return 0;

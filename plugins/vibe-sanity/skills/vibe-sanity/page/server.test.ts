@@ -16,7 +16,7 @@ const list = (key?: string, home?: string): Checklist => ({
 });
 
 /** Starts servePage in this process; resolves with its URL and how it ends. */
-async function start(opts: { key?: string; home?: string; port?: number; timeoutMs?: number; prefsFile?: string }) {
+async function start(opts: { key?: string; home?: string; port?: number; timeoutMs?: number; prefsFile?: string; gone?: () => boolean; save?: () => Promise<void> }) {
   let ready!: (url: string) => void;
   const listening = new Promise<string>((r) => (ready = r));
   const ended = servePage({
@@ -26,7 +26,8 @@ async function start(opts: { key?: string; home?: string; port?: number; timeout
     open: false,
     port: opts.port,
     timeoutMs: opts.timeoutMs,
-    save: async () => {},
+    save: opts.save ?? (async () => {}),
+    gone: opts.gone,
     onListen: ready,
     prefsFile: opts.prefsFile ?? join(mkdtempSync(join(tmpdir(), "vs-prefs-")), "prefs.json"),
   });
@@ -196,4 +197,24 @@ test("a served page takes its theme from the server; a saved page keeps it in th
   const saved = renderHtml(list(), { theme: "light" });
   assert.match(saved, /<html lang="en">/);
   assert.ok(saved.includes("localStorage.getItem('vibe-sanity:theme')"));
+});
+
+test("a served checklist that is gone stops the server at the next request, a ping included, or at the timeout, with no save", async () => {
+  for (const poke of ["ping", "finish", "timeout"]) {
+    let gone = false;
+    let saves = 0;
+    const s = await start({ port: 0, timeoutMs: poke === "timeout" ? 300 : undefined, gone: () => gone, save: async () => void saves++ });
+    gone = true;
+    const before = saves;
+    if (poke === "ping") assert.equal((await fetch(new URL("ping", s.url))).status, 410);
+    if (poke === "finish") assert.equal((await s.finish()).status, 410);
+    assert.equal((await s.ended).how, "gone", poke);
+    assert.equal(saves, before, poke);
+  }
+});
+
+test("a served page has its own words for a run that is gone, without the advice to serve it again", () => {
+  const html = renderHtml(list(), { served: true });
+  assert.match(html, /r\.status === 410/);
+  assert.match(html, /This run was removed or replaced by another one, so ticks on this page can no longer be saved\./);
 });

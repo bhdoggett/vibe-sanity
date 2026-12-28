@@ -9,13 +9,13 @@
  * local one later.
  */
 import { randomBytes } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { parsePageState } from "./checklist.ts";
 import type { PageState } from "./checklist.ts";
 import { repoId } from "./git.ts";
-import { pageStateForRun, runFolderName } from "./run.ts";
+import { allRunItems, pageStateForRun, runFolderName } from "./run.ts";
 import type { Run } from "./run.ts";
 
 export interface SavedRunInfo {
@@ -25,6 +25,8 @@ export interface SavedRunInfo {
   created_at: string;
   title: string;
   release: boolean;
+  /** The commits its evidence was taken on. */
+  checked_at: string[];
 }
 
 /** A saved check a release run copied in at the start. */
@@ -52,6 +54,8 @@ export interface HistoryStore {
   read(name: string): { run: Run; state: PageState; dir: string } | undefined;
   writeStart(runName: string, start: ReleaseStart): void;
   readStart(runName: string): ReleaseStart | undefined;
+  /** Every release run's start, with when it was written, in ms. */
+  starts(): { name: string; start: ReleaseStart; written: number }[];
   /** Forgets a release run's start; nothing happens when there is none. */
   removeStart(runName: string): void;
 }
@@ -93,24 +97,14 @@ function readSavedRun(dir: string): Run | undefined {
   return raw && typeof raw === "object" && Array.isArray(raw.sections) ? raw : undefined;
 }
 
-/** The run with a `person` evidence entry on each item the person ticked done. Does not touch the original. */
-function withPersonTicks(run: Run, state: PageState): Run {
-  const copy = structuredClone(run);
-  copy.sections.forEach((section) => {
-    section.items.forEach((item) => {
-      const tick = state[item.id];
-      if (!tick || tick.done !== true || tick.seeded === true) return;
-      if (item.evidence.some((e) => e.kind === "person")) return;
-      item.evidence.push({
-        kind: "person",
-        origin: "person",
-        summary: "Ticked done by a person",
-        commit: run.commit,
-        dirty: run.dirty,
-      });
-    });
-  });
-  return copy;
+/**
+ * Drops `person` evidence, which earlier versions wrote into snapshots for
+ * each tick. A tick comes from page-state.json, which any process can write,
+ * so it proves nothing to a later release run.
+ */
+function withoutPersonTicks(run: Run): Run {
+  for (const item of allRunItems(run)) item.evidence = item.evidence.filter((e) => (e.kind as string) !== "person");
+  return run;
 }
 
 export class LocalHistoryStore implements HistoryStore {
@@ -136,7 +130,7 @@ export class LocalHistoryStore implements HistoryStore {
       if (existsSync(join(runDir, "evidence"))) copyTree(join(runDir, "evidence"), join(temp, "evidence"));
       writeFileSync(join(temp, "page-state.json"), JSON.stringify(state, null, 2) + "\n");
       // run.json goes last: a folder with a run.json is a complete snapshot.
-      writeFileSync(join(temp, "run.json"), JSON.stringify(withPersonTicks(run, state), null, 2) + "\n");
+      writeFileSync(join(temp, "run.json"), JSON.stringify(run, null, 2) + "\n");
       rmSync(target, { recursive: true, force: true });
       renameSync(temp, target);
     } catch (e) {
@@ -185,7 +179,14 @@ export class LocalHistoryStore implements HistoryStore {
       if (name.startsWith(".")) continue;
       const run = readSavedRun(join(this.runsDir(), name));
       if (!run) continue;
-      out.push({ name, branch: run.branch, commit: run.commit, created_at: run.created_at, title: run.title, release: run.since !== undefined });
+      const checked = new Set(
+        // Not validated: one damaged saved run must not stop every command.
+        run.sections.flatMap((sec) => sec?.items ?? []).flatMap((item) => item?.evidence ?? []).map((e) => e?.commit).filter((c) => typeof c === "string"),
+      );
+      out.push({
+        name, branch: run.branch, commit: run.commit, created_at: run.created_at, title: run.title, release: run.since !== undefined,
+        checked_at: [...checked],
+      });
     }
     return out.sort((a, b) => (a.created_at < b.created_at ? -1 : a.created_at > b.created_at ? 1 : a.name < b.name ? -1 : 1));
   }
@@ -196,7 +197,7 @@ export class LocalHistoryStore implements HistoryStore {
     const run = readSavedRun(dir);
     if (!run) return undefined;
     const state = pageStateForRun(run, parsePageState(readJson(join(dir, "page-state.json"))) ?? {});
-    return { run, state, dir };
+    return { run: withoutPersonTicks(run), state, dir };
   }
 
   private startFile(runName: string): string {
@@ -212,6 +213,16 @@ export class LocalHistoryStore implements HistoryStore {
 
   removeStart(runName: string): void {
     rmSync(this.startFile(runName), { force: true });
+  }
+
+  starts(): { name: string; start: ReleaseStart; written: number }[] {
+    const dir = join(this.dir, "starts");
+    if (!existsSync(dir)) return [];
+    return readdirSync(dir).filter((f) => f.endsWith(".json")).flatMap((file) => {
+      const name = file.slice(0, -".json".length);
+      const start = this.readStart(name);
+      return start ? [{ name, start, written: statSync(join(dir, file)).mtimeMs }] : [];
+    });
   }
 
   readStart(runName: string): ReleaseStart | undefined {

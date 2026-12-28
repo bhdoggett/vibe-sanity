@@ -45,13 +45,6 @@ const ev = (commit: string, extra: Partial<Evidence> = {}): Evidence => ({
   commit,
   ...extra,
 });
-const person = (commit: string, dirty = false): Evidence => ({
-  kind: "person",
-  origin: "person",
-  summary: "Ticked done by a person",
-  commit,
-  dirty,
-});
 const item = (id: string, extra: Partial<RunItem> = {}): RunItem => ({ id, text: `Check ${id}`, origin: "review", evidence: [], ...extra });
 
 function makeRun(items: RunItem[], extra: Partial<Run> = {}): Run {
@@ -76,19 +69,9 @@ test("carryDecision: a pass with unchanged paths carries", () => {
   assert.deepEqual(carryDecision(item("a", { status: "pass", evidence: [ev(A)], paths: ["src/a.ts"] }), root, head), { carry: true });
 });
 
-test("carryDecision: covered with test evidence and person ticks carry", () => {
+test("carryDecision: covered with test evidence carries", () => {
   const { root, A, head } = repo();
   assert.deepEqual(carryDecision(item("a", { status: "covered", evidence: [ev(A)], paths: ["src/a.ts"] }), root, head), { carry: true });
-  assert.deepEqual(
-    carryDecision(item("a", { status: "needs_human", evidence: [person(A)], paths: ["src/a.ts"] }), root, head),
-    { carry: true },
-  );
-  assert.deepEqual(carryDecision(item("a", { evidence: [person(A)], paths: ["src/a.ts"] }), root, head), { carry: true });
-  // A person's tick on an after-release check is a tick like any other.
-  assert.deepEqual(
-    carryDecision(item("a", { status: "after_release", note: "live only", evidence: [person(A)], paths: ["src/a.ts"] }), root, head),
-    { carry: true },
-  );
 });
 
 function refused(d: ReturnType<typeof carryDecision>, word: string) {
@@ -105,12 +88,10 @@ test("carryDecision: everything else is run again", () => {
   refused(carryDecision(item("a", { status: "skip", ...ok }), root, head), "not passed");
   refused(carryDecision(item("a", { status: "after_release", ...ok }), root, head), "not passed");
   refused(carryDecision(item("a", { ...ok }), root, head), "not passed");
-  refused(carryDecision(item("a", { status: "fail", evidence: [ev(A), person(A)], paths: ["src/a.ts"] }), root, head), "fail");
   refused(carryDecision(item("a", { status: "pass", evidence: [ev(A)] }), root, head), "no paths");
   refused(carryDecision(item("a", { status: "pass", evidence: [ev(A)], paths: [] }), root, head), "no paths");
   refused(carryDecision(item("a", { status: "pass", evidence: [], paths: ["src/a.ts"] }), root, head), "no evidence");
   refused(carryDecision(item("a", { status: "pass", evidence: [ev(A, { dirty: true })], paths: ["src/a.ts"] }), root, head), "uncommitted");
-  refused(carryDecision(item("a", { status: "needs_human", evidence: [person(A, true)], paths: ["src/a.ts"] }), root, head), "uncommitted");
   refused(carryDecision(item("a", { status: "pass", evidence: [ev("9".repeat(40))], paths: ["src/a.ts"] }), root, head), "commit");
   refused(carryDecision(item("a", { status: "pass", evidence: [ev(A), ev("9".repeat(40))], paths: ["src/a.ts"] }), root, head), "commit");
   refused(carryDecision(item("a", { status: "pass", evidence: [ev(A)], paths: ["src/b.ts"] }), root, head), "changed: src/b.ts");
@@ -125,12 +106,12 @@ test("carryDecision: a change under the paths is named", () => {
   refused(carryDecision(item("a", { status: "pass", evidence: [ev(A)], paths: ["src"] }), root, head), "changed: src/a.ts");
 });
 
-test("carryDecision: every evidence commit must pass, person evidence too", () => {
+test("carryDecision: every evidence commit must pass", () => {
   const { root, A, head } = repo();
   const early = sh(root, "rev-parse", `${A}~1`); // only src/a.ts exists here
-  // src/b.ts changed between A and HEAD, so a person tick on A for src/b.ts must not carry.
+  // src/b.ts changed between A and HEAD, so evidence on A for src/b.ts must not carry.
   refused(
-    carryDecision(item("a", { status: "pass", evidence: [ev(head), person(A)], paths: ["src/b.ts"] }), root, head),
+    carryDecision(item("a", { status: "pass", evidence: [ev(head), ev(A)], paths: ["src/b.ts"] }), root, head),
     "changed: src/b.ts",
   );
   // src/b.ts did not exist at `early`: the pathspec matches nothing there.
@@ -147,14 +128,12 @@ test("newestResult: the newest snapshot with a result wins", () => {
   assert.equal(r?.item.status, "fail");
 });
 
-test("newestResult: an item with no status and no tick is skipped", () => {
+test("newestResult: an item with no status is skipped", () => {
   const s1 = { name: "f-1111111", run: makeRun([item("a", { status: "pass" })]) };
   const s2 = { name: "f-2222222", run: makeRun([item("a"), item("b")]) };
   assert.equal(newestResult([s1, s2], "a")?.name, "f-1111111");
   assert.equal(newestResult([s1, s2], "b"), undefined);
   assert.equal(newestResult([s1, s2], "zzz"), undefined);
-  const s3 = { name: "f-3333333", run: makeRun([item("a", { evidence: [person("1".repeat(40))] })]) };
-  assert.equal(newestResult([s1, s2, s3], "a")?.name, "f-3333333");
 });
 
 // ---- checkCarried ----
@@ -273,16 +252,6 @@ test("checkCarried: carried evidence must match the snapshot", () => {
   oneProblem(check([ev(head)]), "evidence");
   oneProblem(check([ev(A, { sha256: "cd".repeat(32) })]), "evidence");
   oneProblem(check([ev(A), ev(A)]), "evidence");
-  oneProblem(check([person(A)]), "evidence");
-});
-
-test("checkCarried: a forged person-only pass is caught", () => {
-  const { root, A, head, release } = fixture();
-  const saved = item("a", { status: "needs_human", evidence: [person(A)], paths: ["src/a.ts"] });
-  const store = storeWith([saved], [startCheck("a")], head);
-  const carried = { run: SOURCE, branch: "f", commit: A };
-  assert.deepEqual(checkCarried(release([{ ...structuredClone(saved), carried }]), RELEASE, root, store), []);
-  oneProblem(checkCarried(release([{ ...structuredClone(saved), status: "pass", carried }]), RELEASE, root, store), "pass");
 });
 
 test("checkCarried: a carried status must be the saved one", () => {
@@ -364,5 +333,5 @@ test("checkCarried: the carried block must match the store", () => {
 test("checkCarried: evidence origin is part of the match", () => {
   const { root, A, head, saved, rel, release } = fixture();
   const store = storeWith([saved], [startCheck("a", { steps: ["open it"] })], head);
-  oneProblem(checkCarried(release([rel({ evidence: [ev(A, { origin: "person" })] })]), RELEASE, root, store), "evidence");
+  oneProblem(checkCarried(release([rel({ evidence: [ev(A, { origin: "implementer" })] })]), RELEASE, root, store), "evidence");
 });
