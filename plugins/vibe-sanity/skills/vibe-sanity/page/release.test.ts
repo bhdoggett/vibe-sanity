@@ -881,3 +881,25 @@ test("a PR check merged into a master item is collected back without a status", 
   ]);
   assert.deepEqual(start.checks.map((c) => [c.id, c.saved_id, c.text, c.carried]), [["lock-login", "lock-login", "Lock then log in", false]]);
 });
+
+test("a check merged into a master item renamed by an id collision is collected back", async () => {
+  const r = githubRepo();
+  const store = newStore();
+  const log = "ok\n";
+  saveSnapshot(
+    store,
+    snapRun("feat/lock", r.L, [{ id: "lock-login", text: "Lock then log in", origin: "review", status: "pass", paths: ["README"], evidence: [logEv("o.log", log, r.L)] }]),
+    { "o.log": log },
+  );
+  // The master file's id "login" was taken, so the run's master item is "login-master".
+  saveSnapshot(
+    store,
+    snapRun("feat/lock", r.S7, [{ id: "login-master", text: "Master login", origin: "master", evidence: [] }], {
+      master: masterMeta(["login"]),
+      retired: [{ id: "lock-login", text: "Lock then log in", reason: "merged", merged_into: "login-master" }],
+    }),
+  );
+  const { run, start } = await releaseOf(r, store);
+  assert.deepEqual(allRunItems(run), [{ id: "lock-login", text: "Lock then log in", origin: "review", evidence: [] }]);
+  assert.deepEqual(start.checks.map((c) => [c.id, c.carried]), [["lock-login", false]]);
+});

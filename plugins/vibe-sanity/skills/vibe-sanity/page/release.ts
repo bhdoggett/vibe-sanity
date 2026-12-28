@@ -220,7 +220,8 @@ function prChecks(snaps: Sources["runs"]): Sources["runs"] {
     .reverse()
     .map((s) => {
       const all = allRunItems(s.run);
-      const masterIds = s.run.master?.ids ?? [];
+      // The master file's ids, and the run's own: an id collision renames a master item to "<id>-master".
+      const masterIds = [...(s.run.master?.ids ?? []), ...all.filter((it) => it.origin === "master").map((it) => it.id)];
       const back = (s.run.retired ?? [])
         .filter((r) => r.merged_into !== undefined && masterIds.includes(r.merged_into))
         .filter((r) => !gone.has(r.id) && !all.some((it) => it.id === r.id))
@@ -314,7 +315,7 @@ export function buildRelease(base: Run, runDir: string, since: string, sources: 
         carried: carry,
       });
     }
-    if (items.length === 0) continue; // only master items: no empty section
+    if (items.length === 0) continue; // nothing to collect from this PR: add no section for it
     run.sections.push({ heading: pr.number !== undefined ? `PR #${pr.number}: ${pr.title}` : pr.branch, items });
   }
   return { run, start: { since, head, checks } };
