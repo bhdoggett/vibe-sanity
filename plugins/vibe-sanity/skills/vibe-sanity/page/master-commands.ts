@@ -19,7 +19,7 @@ import type { MasterFile, MasterItem, MasterRepo } from "./master.ts";
 import { itemRepos } from "./master-check.ts";
 import { repoStates } from "./master-run.ts";
 import { storeFor } from "./history.ts";
-import { allRunItems, type MasterRepoState, validateRun } from "./run.ts";
+import { allRunItems, type MasterRepoState, pageStateForRun, type Run, validateRun } from "./run.ts";
 
 const str = (args: Args, name: string): string | undefined => {
   const v = args.flags[name];
@@ -105,7 +105,7 @@ function cmdAddItem(m: MasterFile, args: Args): MasterFile {
 }
 
 /** Drops the person's "done" ticks for these items: they were made against other code. */
-function untick(dir: string, ids: string[]): void {
+function untick(dir: string, run: Run, ids: string[]): void {
   const file = join(dir, "page-state.json");
   let state;
   try {
@@ -114,6 +114,7 @@ function untick(dir: string, ids: string[]): void {
     return;
   }
   if (!state) return;
+  state = pageStateForRun(run, state);
   for (const id of ids) if (state[id]?.done) state[id].done = false;
   writeFileSync(file, JSON.stringify(state, null, 2));
 }
@@ -160,7 +161,7 @@ function cmdRefresh(args: Args): number {
   const found = repoStates(file, root, own, given, links);
   // With no --repo and no link, look where it was last time.
   const last: Record<string, string> = {};
-  for (const n of names) if (!found[n].commit && !given[n] && old[n].dir) last[n] = old[n].dir;
+  for (const n of names) if (!found[n]?.commit && !given[n] && old[n].dir) last[n] = old[n].dir;
   const repos: Record<string, MasterRepoState> = { ...old, ...repoStates(file, root, own, { ...given, ...last }, links) };
 
   const changed = names.filter((n) => old[n].commit !== repos[n].commit || (old[n].dirty === true && !repos[n].dirty));
@@ -177,7 +178,7 @@ function cmdRefresh(args: Args): number {
   run.master.repos = repos;
   writeRaw(dir, run);
   if (start) store.writeMasterStart(basename(dir), { ...start, repos });
-  untick(dir, cleared);
+  untick(dir, run, cleared);
 
   for (const n of names) {
     if (!repos[n].commit) console.error(`${n}: no known checkout; pass --repo ${n}=<dir>`);

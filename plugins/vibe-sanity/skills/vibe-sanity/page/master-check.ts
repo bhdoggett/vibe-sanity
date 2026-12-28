@@ -104,9 +104,13 @@ export function masterProblems(dir: string, run: Run, store: HistoryStore, root:
       if (!isAncestor(root, base, commit)) p(`evidence from commit ${short(commit)}, which is not from this run; run the item again`);
     }
     const began = start?.items.find((i) => i.id === item.id);
+    if (start && !began) p("not in the master checklist's start; add it to the master file, not the run");
     if (began) {
       if (item.text !== began.text || !same(item.steps, began.steps)) {
         p("wording differs from the master checklist; edit the master file, not the run");
+      }
+      if (item.surface !== began.surface || item.risk !== began.risk) {
+        p("surface or risk differ from the master checklist; edit the master file, not the run");
       }
       if (item.repo !== began.repo || !same(item.uses, began.uses)) {
         p("repo or uses differ from the master checklist; edit the master file, not the run");

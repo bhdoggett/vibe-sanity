@@ -17,7 +17,7 @@ import { parsePageState } from "./checklist.ts";
 import type { PageState } from "./checklist.ts";
 import { repoId } from "./git.ts";
 import { allRunItems, pageStateForRun, runFolderName } from "./run.ts";
-import type { MasterRepoState, Run } from "./run.ts";
+import type { MasterRepoState, Run, RunItem, Surface } from "./run.ts";
 
 export interface SavedRunInfo {
   name: string;
@@ -55,7 +55,16 @@ export interface MasterStart {
   repo: string;
   repos: Record<string, MasterRepoState>;
   /** `master_id` is the id in the master file, set only when the run renamed it. */
-  items: { id: string; master_id?: string; text: string; steps?: string[]; repo?: string; uses?: string[] }[];
+  items: {
+    id: string;
+    master_id?: string;
+    text: string;
+    steps?: string[];
+    surface?: Surface;
+    risk?: RunItem["risk"];
+    repo?: string;
+    uses?: string[];
+  }[];
 }
 
 export interface HistoryStore {

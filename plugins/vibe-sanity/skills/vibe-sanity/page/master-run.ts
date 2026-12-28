@@ -86,6 +86,8 @@ export function addMaster(
     const e: MasterStart["items"][number] = { id, text: it.text };
     if (id !== original) e.master_id = original;
     if (it.steps) e.steps = it.steps;
+    if (it.surface) e.surface = it.surface;
+    if (it.risk) e.risk = it.risk;
     if (it.repo) e.repo = it.repo;
     if (it.uses) e.uses = it.uses;
     startItems.push(e);

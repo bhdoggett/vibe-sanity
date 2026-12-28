@@ -46,7 +46,7 @@ const MASTER: MasterFile = {
 const IDS = ["login", "invoice", "home"];
 
 /** Two repos and a master run started in the first; `api` is known unless `unknown`. */
-function setup(opts: { unknown?: boolean } = {}) {
+function setup(opts: { unknown?: boolean; master?: MasterFile } = {}) {
   const env = {
     ...process.env,
     VIBE_SANITY_DATA: mkdtempSync(join(tmpdir(), "vs-data-")),
@@ -55,7 +55,7 @@ function setup(opts: { unknown?: boolean } = {}) {
   const a = repo("git@example.com:o/web.git");
   const b = repo("git@example.com:o/api.git");
   const file = join(a, "vibe-sanity.master.json");
-  writeFileSync(file, `${JSON.stringify(MASTER, null, 2)}\n`);
+  writeFileSync(file, `${JSON.stringify(opts.master ?? MASTER, null, 2)}\n`);
   git(a, "add", ".");
   git(a, "commit", "-q", "-m", "master");
   const cli = (...args: string[]) => {
@@ -165,6 +165,38 @@ test("softened wording is refused", () => {
   refused(t, /master item login: wording differs from the master checklist; edit the master file, not the run/);
   t.edit((run) => { run.sections[0].items[0].text = "Login works"; run.sections[0].items[0].steps = ["Open"]; });
   refused(t, /master item login: wording differs/);
+});
+
+test("removing surface is refused, and so is changing risk", () => {
+  const master = structuredClone(MASTER);
+  Object.assign(master.areas[2].items[0], { surface: "ui", risk: "high" });
+  const t = setup({ master });
+  t.edit((run) => { delete run.sections[2].items[0].surface; });
+  refused(t, /master item home: surface or risk differ from the master checklist/);
+  t.evidence("home");
+  const r = t.cli("set", t.dir, "home", "pass");
+  assert.equal(r.code, 1);
+  assert.match(r.err, /surface or risk differ/);
+  t.edit((run) => { Object.assign(run.sections[2].items[0], { surface: "ui", risk: "low" }); });
+  refused(t, /master item home: surface or risk differ/);
+});
+
+test("a master item added by hand is flagged", () => {
+  const t = setup();
+  t.edit((run) => { run.sections[2].items.push({ id: "extra", text: "Extra", origin: "master", evidence: [] }); });
+  refused(t, /master item extra: not in the master checklist's start/);
+});
+
+test("refresh unticks an older positional page state", () => {
+  const t = setup();
+  writeFileSync(join(t.dir, "page-state.json"), JSON.stringify({ "0.0": { done: true }, "2.0": { done: true } }));
+  commit(t.b);
+  const r = t.cli("master", "refresh", t.dir);
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(JSON.parse(readFileSync(join(t.dir, "page-state.json"), "utf8")), {
+    login: { done: false },
+    home: { done: true },
+  });
 });
 
 test("changing a master item's repos in the run is refused", () => {
