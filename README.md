@@ -146,7 +146,8 @@ many, and `--gone` deletes them too.
 saved from the PRs merged since `<ref>`. A check that passed on an earlier PR
 (or was covered by its tests) and whose files haven't changed since comes in
 as "carried over". Everything else runs again, and a check only you ticked
-comes back for you to tick again. Saved runs live outside your repo, in
+comes back for you to tick again. So does a check you marked as a problem,
+unless a later run of that PR passed it. Saved runs live outside your repo, in
 `~/.local/share/vibe-sanity` (`$VIBE_SANITY_DATA` or `$XDG_DATA_HOME` move
 it); nothing is added to your repo. GitHub PRs are found through `gh`. For
 Bitbucket Cloud, set your email in `VIBE_SANITY_BITBUCKET_EMAIL`,

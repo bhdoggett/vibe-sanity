@@ -6,6 +6,7 @@
  * Every rule leans toward running again: any doubt, missing data or git error
  * means the check is not carried.
  */
+import type { PageState } from "./checklist.ts";
 import { commitExists, pathsChanged, pathsMatchFiles, resolveRef } from "./git.ts";
 import type { HistoryStore, ReleaseStart, StartCheck } from "./history.ts";
 import { allRunItems } from "./run.ts";
@@ -20,6 +21,11 @@ export function newestResult(snapshots: { name: string; run: Run }[], id: string
     if (item?.status !== undefined) return { name: snapshots[i].name, item };
   }
   return undefined;
+}
+
+/** Whether a person marked the check as a problem; a seeded mark is only the page's copy of the agent's result. */
+export function markedProblem(state: PageState, id: string): boolean {
+  return state[id]?.problem === true && state[id].seeded !== true;
 }
 
 export type CarryDecision = { carry: true } | { carry: false; reason: string };
@@ -125,6 +131,7 @@ function carriedProblem(
   if (!source) return `its source run ${sc.source_run} is not in the history store`;
   const saved = allRunItems(source.run).find((s) => s.id === sc.saved_id);
   if (!saved) return `check ${sc.saved_id} is not in its source run ${sc.source_run}`;
+  if (markedProblem(source.state, sc.saved_id)) return `a person marked it as a problem in ${sc.source_run}`;
 
   const c = it.carried!;
   if (c.run !== sc.source_run) return `its carried run ${c.run} is not its source run ${sc.source_run}`;

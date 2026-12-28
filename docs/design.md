@@ -67,7 +67,7 @@ The implementer never writes or grades its own checklist.
 ### Person
 
 - Uses the interactive page as today: tick, problem, skip, note, **Done**.
-- A person's tick closes a `needs_human` item in the report. It is kept in `page-state.json`, not as evidence, and never carries into a release run.
+- A person's tick closes a `needs_human` item in the report. It is kept in `page-state.json`, not as evidence, and never carries into a release run. A check the person marked as a problem doesn't carry either, unless a later run of that PR passed it.
 
 ### Agents without sub-agents
 
