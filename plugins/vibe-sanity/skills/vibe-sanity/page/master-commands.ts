@@ -1,9 +1,9 @@
 /** `cli.ts master ...`: the commands that read and change the master checklist file. */
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { type Args, readRaw, repoFlags, runDir, writeRaw } from "./commands.ts";
-import { type PageState, parsePageState } from "./checklist.ts";
-import { gitStateOrNone, originUrl } from "./git.ts";
+import { type Checklist, type PageState, parsePageState } from "./checklist.ts";
+import { gitStateOrNone, originUrl, repoName } from "./git.ts";
 import {
   findMaster,
   MASTER_FILE,
@@ -19,6 +19,7 @@ import type { MasterFile, MasterItem, MasterRepo } from "./master.ts";
 import { itemRepos } from "./master-check.ts";
 import { promote, repoStates } from "./master-run.ts";
 import { storeFor } from "./history.ts";
+import { servePage, shellWord } from "./server.ts";
 import { allRunItems, type MasterRepoState, pageStateForRun, type Run, validateRun } from "./run.ts";
 
 const str = (args: Args, name: string): string | undefined => {
@@ -220,11 +221,124 @@ function cmdPromote(args: Args): number {
   return 0;
 }
 
+/** The draft that `init` writes beside the master file, and `review` reads. */
+const DRAFT_END = ".draft.json";
+
+/** A remote safe to commit: an http password or token in it is dropped. */
+function publicRemote(url: string): string {
+  return url.replace(/^(https?:\/\/)[^/]*@/i, "$1").replace(/^([a-z][a-z0-9+.-]*:\/\/[^/:@]+):[^/]*@/i, "$1@");
+}
+
+/** Starts the first master list: an empty draft for the cartographer to fill. */
+function cmdMasterInit(root: string, args: Args): number {
+  const app = str(args, "app");
+  const flags = args.all.repo ?? [];
+  if (!app || flags.some((v) => v.indexOf("=") < 1)) {
+    console.error("master init needs --app <name>, and each --repo as <name>=<dir>");
+    return 2;
+  }
+  const output = resolve(str(args, "output") ?? join(root, MASTER_FILE));
+  if (!output.endsWith(".json")) {
+    console.error("--output must end in .json");
+    return 2;
+  }
+  const draft = `${output.slice(0, -".json".length)}${DRAFT_END}`;
+  if (existsSync(output)) throw new Error(`the master file ${output} already exists; change it with master add and master remove`);
+  if (existsSync(draft)) throw new Error(`the draft ${draft} already exists; run master review on it, or delete it to start again`);
+
+  const dirs: [string, string][] = [[repoName(root), root], ...Object.entries(repoFlags(args).given)];
+  const repos = dirs.map(([name, dir], i): MasterRepo => {
+    if (i > 0 && !existsSync(join(dir, ".git"))) throw new Error(`--repo ${name}: ${dir} is not the root of a git checkout`);
+    const url = originUrl(dir);
+    if (!url) console.error(`Note: ${name} has no origin remote, so it can't be told apart from other checkouts`);
+    return url ? { name, remote: publicRemote(url) } : { name };
+  });
+  const m: MasterFile = { schema_version: 1, app, repos, areas: [], not_covered: [] };
+  const problems = validateMaster(m);
+  if (problems.length) throw new Error(`cannot start the draft:\n- ${problems.join("\n- ")}`);
+  writeMaster(draft, m);
+  console.log(draft);
+  for (const [name, dir] of dirs) console.log(`${name}: ${dir}`);
+  return 0;
+}
+
+/** The draft as a page: one section per area. */
+function draftChecklist(m: MasterFile, draft: string): Checklist {
+  return {
+    title: `Master checklist draft: ${m.app}`,
+    intro: [
+      "Every check starts ticked. Untick the ones to drop, then press the Send button: the ticked checks are saved as the master checklist.",
+      ...(m.not_covered?.length ? ["The Not covered list holds functions that have no check yet."] : []),
+    ],
+    sections: m.areas.map((a) => ({
+      heading: a.heading,
+      notes: a.note ? [a.note] : [],
+      items: a.items.map((it) => ({ id: it.id, text: it.text, steps: it.steps, children: [] })),
+    })),
+    notCovered: m.not_covered?.length ? m.not_covered : undefined,
+    key: draft,
+    home: draft,
+  };
+}
+
+/** The person prunes a draft on the page; only Done writes the master file. */
+async function cmdMasterReview(args: Args, agent: string): Promise<number> {
+  const target = args.positional[1];
+  if (!target || !target.endsWith(DRAFT_END)) {
+    console.error(`master review needs <draft>, the ${DRAFT_END} file that master init printed`);
+    return 2;
+  }
+  const draft = resolve(target);
+  const path = `${draft.slice(0, -DRAFT_END.length)}.json`;
+  const taken = () => new Error(`the master file ${path} already exists; a draft never replaces it`);
+  if (existsSync(path)) throw taken();
+  const m = readMaster(draft);
+  const all = masterItems(m);
+  if (!all.length) throw new Error(`the draft ${draft} has no checks yet; fill it first (roles/cartographer.md)`);
+  const other = all.filter(({ item }) => item.added.from !== "bootstrap").map(({ item }) => item.id);
+  if (other.length) throw new Error(`in a draft, added.from must be "bootstrap"; fix: ${other.join(", ")}`);
+
+  const { how, state } = await servePage({
+    list: draftChecklist(m, draft),
+    agent,
+    // Ticked as the person's own choice, so what they leave ticked is what they kept.
+    initial: Object.fromEntries(all.map(({ item }) => [item.id, { done: true, seeded: false }])),
+    port: str(args, "port") !== undefined ? Number(str(args, "port")) : undefined,
+    open: !args.flags["no-open"],
+    timeoutHours: Number(str(args, "timeout-hours") ?? 12),
+    restart: ["node", process.argv[1] ?? "cli.ts", "master", "review", draft].map(shellWord).join(" "),
+    save: async () => {},
+  });
+  if (how !== "done") {
+    console.log(`Timed out: nothing was written. The draft is kept: ${draft}`);
+    return 0;
+  }
+
+  const kept = new Set(all.filter(({ item }) => state[item.id]?.done).map(({ item }) => item.id));
+  const notes = all.filter(({ item }) => state[item.id]?.note?.trim());
+  if (notes.length) {
+    console.log("Notes left on the page:");
+    for (const { item } of notes) console.log(`- ${item.id}${kept.has(item.id) ? "" : " (dropped)"}: ${state[item.id].note!.trim()}`);
+  }
+  if (!kept.size) {
+    console.error(`Nothing is ticked, so nothing was written. The draft is kept: ${draft}`);
+    return 1;
+  }
+  // The page can stay open for hours.
+  if (existsSync(path)) throw taken();
+  const areas = m.areas.map((a) => ({ ...a, items: a.items.filter((it) => kept.has(it.id)) })).filter((a) => a.items.length);
+  writeMaster(path, { ...m, areas });
+  rmSync(draft);
+  console.log(`Kept ${kept.size} ${kept.size === 1 ? "check" : "checks"}, dropped ${all.length - kept.size}. Wrote ${path} and deleted the draft.`);
+  return 0;
+}
+
 export async function cmdMaster(args: Args, agent: string): Promise<number> {
-  void agent;
   const sub = args.positional[0];
   const root = gitStateOrNone(process.cwd()).root;
   switch (sub) {
+    case "init": return cmdMasterInit(root, args);
+    case "review": return cmdMasterReview(args, agent);
     case "find": return cmdFind(root, args);
     case "link": return cmdLink(root, args);
     case "refresh": return cmdRefresh(args);

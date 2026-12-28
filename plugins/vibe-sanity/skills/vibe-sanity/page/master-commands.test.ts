@@ -1,9 +1,10 @@
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { PageState } from "./checklist.ts";
 import { parseArgs } from "./commands.ts";
 import { masterMarkdown } from "./master-commands.ts";
 import type { MasterFile } from "./master.ts";
@@ -128,4 +129,169 @@ test("master render prints areas as headings and items as bullets with steps", (
   assert.match(md, /^ {2}1\. open the page$/m);
   const dir = withMaster();
   assert.match(cli(dir, "master", "render").out, /^## Core$/m);
+});
+
+const FILE = "vibe-sanity.master.json";
+const DRAFT = "vibe-sanity.master.draft.json";
+const json = (path: string) => JSON.parse(readFileSync(path, "utf8"));
+const boot = (id: string) => ({ id, text: `${id} works`, added: { on: "2026-01-01", from: "bootstrap" } });
+
+/** A repo holding a filled draft, as the cartographer leaves it. */
+function withDraft(change: (m: MasterFile) => void = () => {}) {
+  const dir = repo();
+  const m: MasterFile = {
+    schema_version: 1,
+    app: "demo",
+    repos: [{ name: "demo" }],
+    areas: [
+      { heading: "Core", items: [boot("login"), boot("logout")] },
+      { heading: "Billing", items: [boot("pay")] },
+    ],
+    not_covered: ["Cron job: needs production"],
+  };
+  change(m);
+  const draft = join(dir, DRAFT);
+  writeFileSync(draft, JSON.stringify(m));
+  return { dir, draft, file: join(dir, FILE) };
+}
+
+test("master init writes a draft with repos and refuses when the file exists", () => {
+  const web = repo("https://bob:s3cret@example.com/o/web.git");
+  const api = repo("git@example.com:o/api.git");
+  const r = cli(web, "master", "init", "--app", "Acme", "--repo", `api=${api}`);
+  assert.equal(r.code, 0, r.err);
+  const draft = join(web, DRAFT);
+  assert.deepEqual(json(draft), {
+    schema_version: 1,
+    app: "Acme",
+    repos: [
+      { name: "web", remote: "https://example.com/o/web.git" },
+      { name: "api", remote: "git@example.com:o/api.git" },
+    ],
+    areas: [],
+    not_covered: [],
+  });
+  assert.equal(r.out, `${draft}\nweb: ${web}\napi: ${api}\n`);
+  assert.equal(cli(web, "master", "validate", "--master", draft).code, 0);
+
+  // A draft being filled is not written over.
+  const again = cli(web, "master", "init", "--app", "Acme");
+  assert.equal(again.code, 1);
+  assert.match(again.err, /already exists/);
+  assert.equal(json(draft).repos.length, 2);
+
+  const dir = withMaster();
+  const no = cli(dir, "master", "init", "--app", "Acme");
+  assert.equal(no.code, 1);
+  assert.match(no.err, /already exists/);
+  assert.ok(!existsSync(join(dir, DRAFT)));
+});
+
+test("master init takes --output and refuses bad input", () => {
+  const dir = repo();
+  const out = join(dir, "lists", "app.json");
+  const r = cli(dir, "master", "init", "--app", "Acme", "--output", out);
+  assert.equal(r.code, 0, r.err);
+  assert.ok(existsSync(join(dir, "lists", "app.draft.json")));
+  assert.equal(cli(dir, "master", "init").code, 2);
+  assert.equal(cli(dir, "master", "init", "--app", "A", "--output", join(dir, "list")).code, 2);
+  assert.equal(cli(dir, "master", "init", "--app", "A", "--repo", dir).code, 2);
+  const gone = cli(dir, "master", "init", "--app", "A", "--repo", `api=${join(dir, "nope")}`);
+  assert.equal(gone.code, 1);
+  assert.match(gone.err, /api/);
+  assert.ok(!existsSync(join(dir, DRAFT)));
+});
+
+/** Serves a draft, saves `state` over the page's starting one, and presses Done. */
+async function review(t: TestContext, dir: string, draft: string, change: (state: PageState) => void) {
+  const child = spawn(process.execPath, [CLI, "master", "review", draft, "--no-open"], {
+    cwd: dir,
+    env: { ...process.env, VIBE_SANITY_DATA: DATA, VIBE_SANITY_CONFIG: CONFIG },
+  });
+  t.after(() => void child.kill());
+  let out = "";
+  const exited = new Promise<number | null>((done) => child.on("close", done));
+  const url = await new Promise<string>((ready, failed) => {
+    const seen = (chunk: Buffer) => {
+      out += chunk;
+      const m = out.match(/http:\/\/127\.0\.0\.1:\d+\/\S*/);
+      if (m) ready(m[0]);
+    };
+    child.stdout.on("data", seen);
+    child.stderr.on("data", seen);
+    child.on("exit", () => failed(new Error(out)));
+  });
+  const origin = new URL(url).origin;
+  const headers = { origin, "content-type": "application/json" };
+  const page = await (await fetch(url)).text();
+  const state = (await (await fetch(new URL("state", url))).json()) as PageState;
+  const started = structuredClone(state);
+  change(state);
+  const put = await fetch(new URL("state", url), { method: "PUT", headers, body: JSON.stringify(state) });
+  assert.equal(put.status, 204);
+  await fetch(new URL("finish", url), { method: "POST", headers: { origin } });
+  return { code: await exited, out, page, started };
+}
+
+test("master review keeps only ticked items", async (t) => {
+  const { dir, draft, file } = withDraft();
+  const r = await review(t, dir, draft, (s) => {
+    s.login = { ...s.login, note: "use the seeded user" };
+    s.logout = { done: false };
+    s.pay = { done: false, skipped: true };
+  });
+  assert.equal(r.code, 0, r.out);
+  const ticked = { done: true, seeded: false };
+  assert.deepEqual(r.started, { login: ticked, logout: ticked, pay: ticked });
+  assert.match(r.page, /Cron job: needs production/);
+  assert.match(r.page, /data-id="pay"/);
+  const m = json(file);
+  assert.deepEqual(m.areas.map((a: { heading: string }) => a.heading), ["Core"]);
+  assert.deepEqual(m.areas[0].items, [boot("login")]);
+  assert.deepEqual(m.not_covered, ["Cron job: needs production"]);
+  assert.ok(!existsSync(draft));
+  assert.match(r.out, /Kept 1 check, dropped 2/);
+  assert.match(r.out, /login: use the seeded user/);
+});
+
+test("master review with everything unticked writes nothing", async (t) => {
+  const { dir, draft, file } = withDraft();
+  const r = await review(t, dir, draft, (s) => {
+    for (const id of Object.keys(s)) delete s[id];
+  });
+  assert.equal(r.code, 1, r.out);
+  assert.ok(!existsSync(file));
+  assert.ok(existsSync(draft));
+});
+
+test("master review on timeout writes nothing", () => {
+  const { dir, draft, file } = withDraft();
+  const r = cli(dir, "master", "review", draft, "--no-open", "--timeout-hours", "0.0001");
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /Timed out/);
+  assert.ok(!existsSync(file));
+  assert.ok(existsSync(draft));
+});
+
+test("master review refuses a draft it must not write from", () => {
+  const run = (d: { dir: string; draft: string }) =>
+    cli(d.dir, "master", "review", d.draft, "--no-open", "--timeout-hours", "0.0001");
+  const manual = run(withDraft((m) => (m.areas[0].items[0].added.from = "manual")));
+  assert.equal(manual.code, 1);
+  assert.match(manual.err, /bootstrap.*login/);
+  const invalid = run(withDraft((m) => (m.areas[0].items[0].text = "")));
+  assert.equal(invalid.code, 1);
+  assert.match(invalid.err, /text must be/);
+  const empty = run(withDraft((m) => (m.areas = [])));
+  assert.equal(empty.code, 1);
+  assert.match(empty.err, /no checks/);
+  const d = withDraft();
+  writeFileSync(d.file, "keep me");
+  const taken = run(d);
+  assert.equal(taken.code, 1);
+  assert.match(taken.err, /already exists/);
+  assert.equal(readFileSync(d.file, "utf8"), "keep me");
+  const named = cli(d.dir, "master", "review", d.file);
+  assert.equal(named.code, 2);
+  assert.match(named.err, /\.draft\.json/);
 });
