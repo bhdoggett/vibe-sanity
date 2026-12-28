@@ -259,6 +259,7 @@ li.current::before {
 }
 li.current > ul { padding-bottom: 6px; }
 li.folded > ul, li.folded > ol.how { display: none; }
+li.folded > ol.plain-steps { display: none; }
 
 .row { display: flex; align-items: flex-start; gap: 6px; padding: 10px 10px 10px 4px; }
 .fold {
@@ -294,6 +295,8 @@ ol.how li:hover .step { border-color: var(--muted); color: var(--muted); }
 ol.how li.followed { color: var(--faint); }
 /* Hidden with done tests. */
 ol.how li.gone { display: none; }
+ol.plain-steps { margin: -2px 0 10px 54px; padding-left: 20px; font-size: 13px; color: var(--muted); }
+ol.plain-steps li { padding: 3px 0; }
 ol.how li.followed .step { border-color: var(--done); background: var(--done); color: var(--on-accent); }
 
 /* A round box: empty, a tick, a bang for a problem, a dash for skipped. */

@@ -413,3 +413,11 @@ test("renderHtml shows the promote group with unticked boxes", () => {
 test("parsePageState accepts promotion ticks", () => {
   assert.ok(parsePageState({ "promote:x": { done: true } }));
 });
+
+test("plainSteps renders steps the page cannot tick, and the not-covered label can be set", () => {
+  const list = parseChecklist("# T\n## A\n- t\n  - one `x`\n");
+  const html = renderHtml({ ...list, plainSteps: true, notCovered: ["Cron"], notCoveredLabel: "Not covered (no check yet)" });
+  assertStringIncludes(html, '<ol class="plain-steps"><li>one <code>x</code></li></ol>');
+  assert.ok(!html.includes('<ol class="how">') && !html.includes('class="step"'));
+  assertStringIncludes(html, '<summary>Not covered (no check yet) <span class="count">1</span></summary>');
+});

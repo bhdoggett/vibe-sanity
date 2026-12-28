@@ -1,5 +1,5 @@
 /** `cli.ts master ...`: the commands that read and change the master checklist file. */
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { type Args, readRaw, repoFlags, runDir, writeRaw } from "./commands.ts";
 import { type Checklist, type PageState, parsePageState } from "./checklist.ts";
@@ -223,6 +223,22 @@ function cmdPromote(args: Args): number {
 
 /** The draft that `init` writes beside the master file, and `review` reads. */
 const DRAFT_END = ".draft.json";
+/** The person's ticks on a draft, kept beside it until the master file is written. */
+const ticksFile = (draft: string) => `${draft}.state.json`;
+
+function readTicks(draft: string): PageState {
+  const file = ticksFile(draft);
+  if (!existsSync(file)) return {};
+  let state: PageState | null = null;
+  try {
+    state = parsePageState(JSON.parse(readFileSync(file, "utf8")));
+  } catch {
+    // Said below.
+  }
+  // Never start again all ticked: that would bring back checks the person dropped.
+  if (!state) throw new Error(`cannot read the saved ticks in ${file}; fix it, or delete it to start all ticked`);
+  return state;
+}
 
 /** A remote safe to commit: an http password or token in it is dropped. */
 function publicRemote(url: string): string {
@@ -235,6 +251,12 @@ function cmdMasterInit(root: string, args: Args): number {
   const flags = args.all.repo ?? [];
   if (!app || flags.some((v) => v.indexOf("=") < 1)) {
     console.error("master init needs --app <name>, and each --repo as <name>=<dir>");
+    return 2;
+  }
+  const names = flags.map((v) => v.slice(0, v.indexOf("=")));
+  const twice = names.find((n, i) => names.indexOf(n) !== i);
+  if (twice) {
+    console.error(`--repo ${twice} is given twice`);
     return 2;
   }
   const output = resolve(str(args, "output") ?? join(root, MASTER_FILE));
@@ -256,6 +278,8 @@ function cmdMasterInit(root: string, args: Args): number {
   const m: MasterFile = { schema_version: 1, app, repos, areas: [], not_covered: [] };
   const problems = validateMaster(m);
   if (problems.length) throw new Error(`cannot start the draft:\n- ${problems.join("\n- ")}`);
+  // Ticks left from an earlier draft of the same name don't apply to this one.
+  rmSync(ticksFile(draft), { force: true });
   writeMaster(draft, m);
   console.log(draft);
   for (const [name, dir] of dirs) console.log(`${name}: ${dir}`);
@@ -268,14 +292,16 @@ function draftChecklist(m: MasterFile, draft: string): Checklist {
     title: `Master checklist draft: ${m.app}`,
     intro: [
       "Every check starts ticked. Untick the ones to drop, then press the Send button: the ticked checks are saved as the master checklist.",
-      ...(m.not_covered?.length ? ["The Not covered list holds functions that have no check yet."] : []),
-    ],
+      "Problem and Skip also untick a check, so it is dropped. Use Note to say what to reword and leave it ticked.",
+      ],
     sections: m.areas.map((a) => ({
       heading: a.heading,
       notes: a.note ? [a.note] : [],
       items: a.items.map((it) => ({ id: it.id, text: it.text, steps: it.steps, children: [] })),
     })),
     notCovered: m.not_covered?.length ? m.not_covered : undefined,
+    notCoveredLabel: "Not covered (no check yet)",
+    plainSteps: true,
     key: draft,
     home: draft,
   };
@@ -298,16 +324,23 @@ async function cmdMasterReview(args: Args, agent: string): Promise<number> {
   const other = all.filter(({ item }) => item.added.from !== "bootstrap").map(({ item }) => item.id);
   if (other.length) throw new Error(`in a draft, added.from must be "bootstrap"; fix: ${other.join(", ")}`);
 
+  const earlier = readTicks(draft);
+  // Ticked as the person's own choice, so what they leave ticked is what they kept.
+  const initial: PageState = Object.fromEntries(all.map(({ item }) => [item.id, earlier[item.id] ?? { done: true, seeded: false }]));
   const { how, state } = await servePage({
     list: draftChecklist(m, draft),
     agent,
-    // Ticked as the person's own choice, so what they leave ticked is what they kept.
-    initial: Object.fromEntries(all.map(({ item }) => [item.id, { done: true, seeded: false }])),
+    initial,
     port: str(args, "port") !== undefined ? Number(str(args, "port")) : undefined,
     open: !args.flags["no-open"],
     timeoutHours: Number(str(args, "timeout-hours") ?? 12),
     restart: ["node", process.argv[1] ?? "cli.ts", "master", "review", draft].map(shellWord).join(" "),
-    save: async () => {},
+    // Every id written, so a check with no entry is not ticked again next time.
+    save: async (next) => {
+      const file = ticksFile(draft);
+      writeFileSync(`${file}.tmp`, JSON.stringify(Object.fromEntries(all.map(({ item }) => [item.id, next[item.id] ?? { done: false }])), null, 2));
+      renameSync(`${file}.tmp`, file);
+    },
   });
   if (how !== "done") {
     console.log(`Timed out: nothing was written. The draft is kept: ${draft}`);
@@ -329,6 +362,7 @@ async function cmdMasterReview(args: Args, agent: string): Promise<number> {
   const areas = m.areas.map((a) => ({ ...a, items: a.items.filter((it) => kept.has(it.id)) })).filter((a) => a.items.length);
   writeMaster(path, { ...m, areas });
   rmSync(draft);
+  rmSync(ticksFile(draft), { force: true });
   console.log(`Kept ${kept.size} ${kept.size === 1 ? "check" : "checks"}, dropped ${all.length - kept.size}. Wrote ${path} and deleted the draft.`);
   return 0;
 }

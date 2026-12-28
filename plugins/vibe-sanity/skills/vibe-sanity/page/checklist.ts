@@ -85,6 +85,10 @@ export interface Checklist {
    * Undefined for a plain markdown checklist, which has no such list.
    */
   notCovered?: string[];
+  /** The collapsed list's title, when "Not covered (lower risk)" is not what it holds. */
+  notCoveredLabel?: string;
+  /** Steps as plain numbered text: for a page where ticking means something other than "tested". */
+  plainSteps?: boolean;
   /** Checks from the earlier run that no longer apply, shown collapsed like Not covered. */
   retired?: { text: string; reason: string }[];
   /** Checks the person may add to the master checklist, ticked under `promote:<id>`. */
@@ -372,6 +376,7 @@ export type MediaUrl = (path: string) => string;
 const PAGE_CSS = readFileSync(new URL("./page.css", import.meta.url), "utf8");
 
 interface RenderContext {
+  plainSteps?: boolean;
   media: MediaUrl;
   /** Who ran the tests, as the badges and the Done button name them. */
   agent: string;
@@ -460,7 +465,9 @@ function renderItems(items: Item[], prefix: string, ctx: RenderContext, depth = 
   </div>
   ${a ? renderAgent(a, ctx) : ""}
   ${
-    item.steps?.length
+    item.steps?.length && ctx.plainSteps
+      ? `<ol class="plain-steps">${item.steps.map((s) => `<li>${inline(s)}</li>`).join("")}</ol>`
+      : item.steps?.length
       ? `<ol class="how">${item.steps
         .map((s, n) => `<li><button type="button" class="step" aria-pressed="false" aria-label="Step ${n + 1} followed">${n + 1}</button><span>${inline(s)}</span></li>`)
         .join("")}</ol>`
@@ -474,12 +481,12 @@ function renderItems(items: Item[], prefix: string, ctx: RenderContext, depth = 
 }
 
 /** The "Not covered" list: collapsed, one bullet per check, with its count. */
-function renderNotCovered(items: string[]): string {
+function renderNotCovered(items: string[], label = "Not covered (lower risk)"): string {
   if (!items.length) {
     return `<p><strong>Not covered (lower risk):</strong> none listed by the reviewer.</p>`;
   }
   return `<details class="not-covered">
-<summary>Not covered (lower risk) <span class="count">${items.length}</span></summary>
+<summary>${escapeHtml(label)} <span class="count">${items.length}</span></summary>
 <ul>${items.map((x) => `<li>${inline(x)}</li>`).join("\n")}</ul>
 </details>`;
 }
@@ -519,10 +526,11 @@ export function renderHtml(
     media: opts.media ?? fileUrl,
     agent: opts.agent || "Agent",
     copyFiles: opts.copyFiles ?? process.platform === "darwin",
+    plainSteps: list.plainSteps,
   };
   const intro = [
     ...list.intro.map((p) => `<p>${inline(p)}</p>`),
-    ...(list.notCovered ? [renderNotCovered(list.notCovered)] : []),
+    ...(list.notCovered ? [renderNotCovered(list.notCovered, list.notCoveredLabel)] : []),
     ...(list.retired?.length ? [renderRetired(list.retired)] : []),
   ].join("\n");
   const sections = list.sections.map((s, i) =>

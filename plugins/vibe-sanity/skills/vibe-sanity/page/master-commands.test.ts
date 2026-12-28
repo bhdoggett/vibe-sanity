@@ -1,7 +1,7 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { PageState } from "./checklist.ts";
@@ -203,7 +203,7 @@ test("master init takes --output and refuses bad input", () => {
 });
 
 /** Serves a draft, saves `state` over the page's starting one, and presses Done. */
-async function review(t: TestContext, dir: string, draft: string, change: (state: PageState) => void) {
+async function review(t: TestContext, dir: string, draft: string, change: (state: PageState) => void, end: "done" | "kill" = "done") {
   const child = spawn(process.execPath, [CLI, "master", "review", draft, "--no-open"], {
     cwd: dir,
     env: { ...process.env, VIBE_SANITY_DATA: DATA, VIBE_SANITY_CONFIG: CONFIG },
@@ -229,7 +229,9 @@ async function review(t: TestContext, dir: string, draft: string, change: (state
   change(state);
   const put = await fetch(new URL("state", url), { method: "PUT", headers, body: JSON.stringify(state) });
   assert.equal(put.status, 204);
-  await fetch(new URL("finish", url), { method: "POST", headers: { origin } });
+  // "kill": the server dies before Done, as on Ctrl-C.
+  if (end === "kill") child.kill("SIGINT");
+  else await fetch(new URL("finish", url), { method: "POST", headers: { origin } });
   return { code: await exited, out, page, started };
 }
 
@@ -252,6 +254,55 @@ test("master review keeps only ticked items", async (t) => {
   assert.ok(!existsSync(draft));
   assert.match(r.out, /Kept 1 check, dropped 2/);
   assert.match(r.out, /login: use the seeded user/);
+});
+
+test("master review shows a draft's steps as text that cannot untick the check", async (t) => {
+  const { dir, draft, file } = withDraft((m) => (m.areas[0].items[0].steps = ["Open /login", "Submit"]));
+  const r = await review(t, dir, draft, () => {});
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.page, /<ol class="plain-steps"><li>Open \/login<\/li><li>Submit<\/li><\/ol>/);
+  assert.doesNotMatch(r.page, /<ol class="how">|class="step"/);
+  assert.match(r.page, /Problem and Skip also untick a check/);
+  assert.match(r.page, /Not covered \(no check yet\)/);
+  assert.doesNotMatch(r.page, /lower risk/);
+  assert.deepEqual(json(file).areas[0].items[0].steps, ["Open /login", "Submit"]);
+});
+
+test("a second master review keeps the earlier unticks", async (t) => {
+  const { dir, draft, file } = withDraft();
+  const saved = `${draft}.state.json`;
+  await review(t, dir, draft, (s) => (s.logout = { done: false }), "kill");
+  assert.ok(!existsSync(file));
+  assert.equal(json(saved).logout.done, false);
+  // An id that has since left the draft is ignored.
+  writeFileSync(saved, JSON.stringify({ ...json(saved), gone: { done: true } }));
+  const r = await review(t, dir, draft, () => {});
+  assert.equal(r.code, 0, r.out);
+  assert.deepEqual(r.started, { login: { done: true, seeded: false }, logout: { done: false }, pay: { done: true, seeded: false } });
+  assert.deepEqual(json(file).areas.flatMap((a: { items: { id: string }[] }) => a.items.map((i) => i.id)), ["login", "pay"]);
+  assert.ok(!existsSync(saved));
+});
+
+test("master review stops on unreadable saved ticks, and init clears old ones", () => {
+  const { dir, draft, file } = withDraft();
+  writeFileSync(`${draft}.state.json`, "{broken");
+  const r = cli(dir, "master", "review", draft, "--no-open", "--timeout-hours", "0.0001");
+  assert.equal(r.code, 1);
+  assert.match(r.err, /state\.json/);
+  assert.ok(!existsSync(file));
+  rmSync(draft);
+  assert.equal(cli(dir, "master", "init", "--app", "demo").code, 0);
+  assert.ok(!existsSync(`${draft}.state.json`));
+});
+
+test("master init refuses a repo name given twice", () => {
+  const web = repo("git@example.com:o/web.git");
+  const a = repo("git@example.com:o/a.git");
+  const b = repo("git@example.com:o/b.git");
+  const r = cli(web, "master", "init", "--app", "A", "--repo", `api=${a}`, "--repo", `api=${b}`);
+  assert.equal(r.code, 2);
+  assert.match(r.err, /api.*twice/);
+  assert.ok(!existsSync(join(web, DRAFT)));
 });
 
 test("master review with everything unticked writes nothing", async (t) => {

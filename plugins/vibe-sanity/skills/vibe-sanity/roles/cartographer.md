@@ -41,8 +41,8 @@ Edit `areas` in the draft. Each area is
 ```json
 {
   "id": "sign-in-email",
-  "text": "Sign in with the seeded user's email and password: the dashboard opens",
-  "steps": ["Open /login", "Enter user@example.com / password", "Submit"],
+  "text": "Sign in as the seeded admin account: the dashboard opens",
+  "steps": ["Open /login", "Enter the seeded admin account's email and password", "Submit"],
   "surface": "ui",
   "risk": "high",
   "repo": "web",
@@ -59,13 +59,16 @@ Edit `areas` in the draft. Each area is
   - Good: "Settings → Export, choose CSV: a file downloads with one row per order."
   - Bad: "Export works."
 - `steps` (optional): the actions, when there are several.
+- No real passwords, tokens or personal data in `text` or `steps`: the file may
+  be committed. Name the seeded account instead.
 - `surface`: `ui` for anything seen on screen, `api`, `cli` or `other`.
 - `risk`: high, medium or low.
 - `repo`: the name, from the draft's `repos`, of the repo `paths` are in.
   Required when there is more than one.
 - `uses`: the names of the other repos the check also runs through (sign-in
   in `web` also uses `api`). Leave it out when there are none.
-- `paths`: the files and folders whose change could break this function.
+- `paths`: the files and folders whose change could break this function,
+  relative to the root of the item's `repo`.
   Prefer folders and plain file paths over `**` globs, and check each one
   exists.
 - `added`: today's date as `on`, and `"from": "bootstrap"`.
