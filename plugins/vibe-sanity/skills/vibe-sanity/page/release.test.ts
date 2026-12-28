@@ -814,3 +814,70 @@ test("init --since <ref> --master has both release sections and master sections"
   assert.deepEqual(start?.items[0].id, "lock-route-master");
   assert.equal(start?.items[0].master_id, "lock-route");
 });
+
+// ---- master items ----
+
+const masterMeta = (ids: string[]): Run["master"] => ({ path: "/m.md", sha256: "ab", app: "App", ids, repo: "app", repos: { app: {} } });
+
+/** Builds a release run over githubRepo from the runs saved for feat/lock and feat/menu. */
+async function releaseOf(r: ReturnType<typeof githubRepo>, store: HistoryStore) {
+  const s = await findSources(r.root, git(r.root, "rev-parse", "v1"), r.head, store, { ...NO_HOST_ENV, VIBE_SANITY_GH: r.gh });
+  const base = newRun({ title: "Release", branch: "main", commit: r.head, dirty: false });
+  return buildRelease(base, mkdtempSync(join(tmpdir(), "vs-out-")), "v1", s, r.root);
+}
+
+test("master items in saved runs are not collected", async () => {
+  const r = githubRepo();
+  const store = newStore();
+  const log = "ok\n";
+  saveSnapshot(
+    store,
+    snapRun(
+      "feat/lock",
+      r.L,
+      [
+        { id: "lock-route", text: "Lock route", origin: "review", evidence: [] },
+        { id: "login", text: "Master login", origin: "master", status: "pass", paths: ["README"], evidence: [logEv("m.log", log, r.L)] },
+      ],
+      { master: masterMeta(["login"]) },
+    ),
+    { "m.log": log },
+  );
+  saveSnapshot(store, snapRun("feat/menu", r.M, [{ id: "signup", text: "Master signup", origin: "master", evidence: [] }], { master: masterMeta(["signup"]) }));
+  const { run, start } = await releaseOf(r, store);
+  assert.deepEqual(allRunItems(run).map((i) => i.id), ["lock-route"]);
+  assert.deepEqual(start.checks.map((c) => c.id), ["lock-route"]);
+  assert.deepEqual(run.sections.map((x) => x.heading), ["PR #7: Lock"], "no empty section for a PR with only master items");
+});
+
+test("a PR check merged into a master item is collected back without a status", async () => {
+  const r = githubRepo();
+  const store = newStore();
+  const log = "ok\n";
+  // An older run passed the check; the newer one merged it into a master item.
+  saveSnapshot(
+    store,
+    snapRun("feat/lock", r.L, [{ id: "lock-login", text: "Old wording", origin: "review", status: "pass", paths: ["README"], evidence: [logEv("o.log", log, r.L)] }], {
+      created_at: "2999-01-01T00:00:00.000Z",
+    }),
+    { "o.log": log },
+  );
+  // On a newer commit, so it is the newer snapshot.
+  saveSnapshot(
+    store,
+    snapRun("feat/lock", r.S7, [{ id: "login", text: "Master login", origin: "master", evidence: [] }], {
+      created_at: "2999-01-02T00:00:00.000Z",
+      master: masterMeta(["login"]),
+      retired: [
+        { id: "lock-login", text: "Lock then log in", reason: "merged", merged_into: "login", steps: ["Log in"], surface: "ui", risk: "high", paths: ["README"] },
+        { id: "not-master", text: "Merged elsewhere", reason: "duplicate", merged_into: "lock-route" },
+        { id: "gone", text: "Removed", reason: "feature removed" },
+      ],
+    }),
+  );
+  const { run, start } = await releaseOf(r, store);
+  assert.deepEqual(allRunItems(run), [
+    { id: "lock-login", text: "Lock then log in", steps: ["Log in"], origin: "review", surface: "ui", risk: "high", paths: ["README"], evidence: [] },
+  ]);
+  assert.deepEqual(start.checks.map((c) => [c.id, c.saved_id, c.text, c.carried]), [["lock-login", "lock-login", "Lock then log in", false]]);
+});

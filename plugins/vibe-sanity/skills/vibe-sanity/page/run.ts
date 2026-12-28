@@ -206,6 +206,18 @@ export function validateRun(raw: unknown, opts: ValidateOptions): string[] {
     p("run", "not_covered entries must be non-empty text");
   }
   if (run.since !== undefined && !isText(run.since)) p("run", "since must be the git ref the release run started from");
+  // The fields a retired entry keeps from its item, checked the same way for both.
+  const checkItemFields = (it: any, at: string) => {
+    if (it.steps !== undefined && (!Array.isArray(it.steps) || it.steps.some((x: unknown) => !isText(x)))) {
+      p(at, "steps must be a list of text");
+    }
+    if (it.risk !== undefined && !["high", "medium", "low"].includes(it.risk)) p(at, "risk must be high, medium or low");
+    if (it.surface !== undefined && !SURFACES.includes(it.surface)) p(at, `surface must be one of ${SURFACES.join(", ")}`);
+    if (it.paths !== undefined && (!Array.isArray(it.paths) || it.paths.some((x: unknown) => !isText(x)))) {
+      p(at, "paths must be a list of git pathspecs (non-empty text)");
+    }
+  };
+  const textList = (v: unknown) => Array.isArray(v) && v.every((x) => isText(x));
   if (
     run.retired !== undefined &&
     (!Array.isArray(run.retired) ||
@@ -214,7 +226,9 @@ export function validateRun(raw: unknown, opts: ValidateOptions): string[] {
   ) {
     p("run", "retired entries need id, text and reason");
   }
-  const textList = (v: unknown) => Array.isArray(v) && v.every((x) => isText(x));
+  for (const r of Array.isArray(run.retired) ? (run.retired as any[]) : []) {
+    if (r && typeof r === "object") checkItemFields(r, `retired ${r.id}`);
+  }
   const m = run.master as any;
   if (m !== undefined) {
     const okRepos = m && typeof m.repos === "object" && m.repos !== null && !Array.isArray(m.repos) &&
@@ -250,17 +264,10 @@ export function validateRun(raw: unknown, opts: ValidateOptions): string[] {
       else if (ids.has(it.id)) p(at, "id is used twice");
       else ids.add(it.id);
       if (!isText(it.text)) p(at, "text is required");
-      if (it.steps !== undefined && (!Array.isArray(it.steps) || it.steps.some((x: unknown) => !isText(x)))) {
-        p(at, "steps must be a list of text");
-      }
+      checkItemFields(it, at);
       if (!ITEM_ORIGINS.includes(it.origin)) p(at, `origin must be one of ${ITEM_ORIGINS.join(", ")}`);
-      if (it.risk !== undefined && !["high", "medium", "low"].includes(it.risk)) p(at, "risk must be high, medium or low");
-      if (it.surface !== undefined && !SURFACES.includes(it.surface)) p(at, `surface must be one of ${SURFACES.join(", ")}`);
       if (it.status !== undefined && !STATUSES.includes(it.status)) p(at, `status must be one of ${STATUSES.join(", ")}`);
       if (it.note !== undefined && typeof it.note !== "string") p(at, "note must be text");
-      if (it.paths !== undefined && (!Array.isArray(it.paths) || it.paths.some((x: unknown) => !isText(x)))) {
-        p(at, "paths must be a list of git pathspecs (non-empty text)");
-      }
       if (it.repo !== undefined && !isText(it.repo)) p(at, "repo must be text");
       if (it.uses !== undefined && !textList(it.uses)) p(at, "uses must be a list of master item ids");
       const mc = it.master_candidate;

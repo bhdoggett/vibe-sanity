@@ -511,3 +511,12 @@ test("the page and report label master items", () => {
   assert.match(runToChecklist(run, "/run", C1).sections[0].items[0].text, /^\*\*Master:\*\*/);
   assert.match(reportMarkdown(buildReport(run, {}, C1, false)), /^- \*\*Master:\*\*/m);
 });
+
+test("retired fields validate like item fields", () => {
+  const retired = [{ id: "o", text: "t", reason: "r", steps: [""], surface: "web", risk: "huge", paths: "a/**" }];
+  const p = validateRun(makeRun([], { since: "v1", retired: retired as any }), { dir: runDirWith(), files: false });
+  assert.ok(p.includes("retired o: steps must be a list of text"));
+  assert.ok(p.some((x) => x.startsWith("retired o: surface must be one of")));
+  assert.ok(p.includes("retired o: risk must be high, medium or low"));
+  assert.ok(p.includes("retired o: paths must be a list of git pathspecs (non-empty text)"));
+});
