@@ -146,7 +146,7 @@ test("findSources with GitHub: both squash-merged PRs, their runs, no old or rel
   const { lock, menu } = savePrRuns(store, r);
   // A reused branch name from before v1, and a release run on the same branch: never sources.
   const old = saveSnapshot(store, snapRun("feat/menu", r.base, [{ id: "old-check", text: "Old", origin: "review", evidence: [] }], { created_at: "2020-01-01T00:00:00.000Z" }));
-  const rel = saveSnapshot(store, snapRun("feat/lock", r.base, [{ id: "rel-only", text: "Release", origin: "review", evidence: [] }], { since: "v0" }));
+  const rel = saveSnapshot(store, snapRun("feat/lock", r.base, [{ id: "rel-only", text: "Release", origin: "review", evidence: [] }], { since: "v0", created_at: new Date(Date.now() + 1000).toISOString() }));
 
   const s = await findSources(r.root, git(r.root, "rev-parse", "v1"), r.head, store, { ...NO_HOST_ENV, VIBE_SANITY_GH: r.gh });
   assert.deepEqual(s.prs.map((p) => [p.number, p.title, p.branch, p.sha]), [
@@ -656,7 +656,7 @@ test("init --since keeps a PR verified before the since commit but merged after 
   // Verified an hour before v1 was tagged; merged after.
   saveSnapshot(store, snapRun("feat", F, [{ id: "f-works", text: "F works", origin: "review", status: "pass", paths: ["src/f.ts"], evidence: [logEv("f.log", "ok\n", F)] }], { created_at: before }), { "f.log": "ok\n" });
   // A snapshot whose commit is not in this repo still falls back to the date.
-  saveSnapshot(store, snapRun("feat", "d".repeat(40), [{ id: "gone", text: "Gone", origin: "review", evidence: [] }], { created_at: before }));
+  saveSnapshot(store, snapRun("feat", "d".repeat(40), [{ id: "gone", text: "Gone", origin: "review", evidence: [] }], { created_at: new Date(v1Time - 7200_000).toISOString() }));
 
   const res = cli(root, { VIBE_SANITY_DATA: data }, "init", "--since", "v1");
   assert.equal(res.code, 0, res.err);
@@ -888,13 +888,16 @@ test("a check merged into a master item renamed by an id collision is collected 
   const log = "ok\n";
   saveSnapshot(
     store,
-    snapRun("feat/lock", r.L, [{ id: "lock-login", text: "Lock then log in", origin: "review", status: "pass", paths: ["README"], evidence: [logEv("o.log", log, r.L)] }]),
+    snapRun("feat/lock", r.L, [{ id: "lock-login", text: "Lock then log in", origin: "review", status: "pass", paths: ["README"], evidence: [logEv("o.log", log, r.L)] }], {
+      created_at: "2999-01-01T00:00:00.000Z",
+    }),
     { "o.log": log },
   );
   // The master file's id "login" was taken, so the run's master item is "login-master".
   saveSnapshot(
     store,
     snapRun("feat/lock", r.S7, [{ id: "login-master", text: "Master login", origin: "master", evidence: [] }], {
+      created_at: "2999-01-02T00:00:00.000Z",
       master: masterMeta(["login"]),
       retired: [{ id: "lock-login", text: "Lock then log in", reason: "merged", merged_into: "login-master" }],
     }),
