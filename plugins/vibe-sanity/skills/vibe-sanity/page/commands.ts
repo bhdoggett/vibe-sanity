@@ -11,6 +11,7 @@ import { keyId, type PageState, parsePageState, parseResults, renderHtml, resolv
 import { commitExists, type GitState, gitState, gitStateOrNone, isAncestor, pathsDirty, repoName, resolveRef } from "./git.ts";
 import { checkCarried } from "./carry.ts";
 import { findMaster } from "./master.ts";
+import { masterProblems } from "./master-check.ts";
 import { addMaster } from "./master-run.ts";
 import { openPrNumber } from "./prhost.ts";
 import { buildRelease, findSources } from "./release.ts";
@@ -90,7 +91,7 @@ export function runDir(path: string): string {
   return basename(full) === "run.json" ? dirname(full) : full;
 }
 
-function readRaw(dir: string): Run {
+export function readRaw(dir: string): Run {
   const file = join(dir, "run.json");
   if (!existsSync(file)) throw new Error(`No run.json in ${dir}; start one with \`cli.ts init\``);
   return JSON.parse(readFileSync(file, "utf8"));
@@ -133,17 +134,32 @@ function hasStart(dir: string): boolean {
   }
 }
 
-/** `loadRun`, then the carry-over checks for a release run; throws with every problem listed. */
+/** The master rules for a run in `dir`; [] for a run that never joined a master checklist. */
+function masterRunProblems(dir: string, run: Run): string[] {
+  try {
+    const { root } = gitStateOrNone(dir);
+    return masterProblems(dir, run, storeFor(root), root);
+  } catch (e) {
+    return run.master ? [`master items could not be checked: ${(e as Error).message}`] : [];
+  }
+}
+
+/** What only the store and git can tell: the carry-over rules and the master rules. */
+function runProblems(dir: string, run: Run): string[] {
+  return [...carriedProblems(dir, run), ...masterRunProblems(dir, run)];
+}
+
+/** `loadRun`, then the carry-over and master checks; throws with every problem listed. */
 export function loadRunChecked(dir: string): Run {
   const run = loadRun(dir);
-  const problems = carriedProblems(dir, run);
+  const problems = runProblems(dir, run);
   if (problems.length) {
     throw new Error(`${join(dir, "run.json")} is not valid (${problems.length} problem${problems.length > 1 ? "s" : ""}):\n  - ${problems.join("\n  - ")}`);
   }
   return run;
 }
 
-function writeRaw(dir: string, run: Run): void {
+export function writeRaw(dir: string, run: Run): void {
   writeFileSync(join(dir, "run.json"), JSON.stringify(run, null, 2) + "\n");
 }
 
@@ -154,7 +170,8 @@ function findItem(run: Run, id: string) {
 }
 
 function itemProblems(run: Run, dir: string, id: string): string[] {
-  return validateRun(run, { dir }).filter((p) => p.startsWith(`item ${id}:`) || p.startsWith(`item ${id} `));
+  const schema = validateRun(run, { dir }).filter((p) => p.startsWith(`item ${id}:`) || p.startsWith(`item ${id} `));
+  return [...schema, ...masterRunProblems(dir, run).filter((p) => p.startsWith(`master item ${id}:`))];
 }
 
 /** The person's saved state, keyed by item id; an older positional file is mapped through `run`. */
@@ -176,7 +193,7 @@ function dropLeftovers(dir: string): void {
 }
 
 /** `--repo` values: a plain one is the repo dir; `name=dir` ones map a master repo name to a checkout. */
-function repoFlags(args: Args): { dir?: string; given: Record<string, string> } {
+export function repoFlags(args: Args): { dir?: string; given: Record<string, string> } {
   let dir: string | undefined;
   const given: Record<string, string> = {};
   for (const v of args.all.repo ?? []) {
@@ -276,6 +293,8 @@ export async function cmdInit(args: Args): Promise<number> {
     }
   } else {
     if (found) run.master_ref = { path: found };
+    // A master start left by a removed run of this name is not this run's.
+    storeFor(g.root).removeMasterStart(name);
     writeRaw(dir, run);
   }
   console.log(dir);
@@ -328,7 +347,10 @@ async function initRelease(args: Args, g: GitState, master?: MasterJoin, found?:
       let mstart: MasterStart;
       ({ run, start: mstart } = addMaster(run, master.path, g.root, master.given));
       store.writeMasterStart(name, mstart);
-    } else if (found) run.master_ref = { path: found };
+    } else {
+      if (found) run.master_ref = { path: found };
+      store.removeMasterStart(name);
+    }
     store.writeStart(name, start);
     dropLeftovers(dir);
     writeRaw(dir, run);
@@ -372,7 +394,7 @@ export function cmdValidate(args: Args): number {
   const dir = runDir(args.positional[0] ?? ".");
   const raw = readRaw(dir);
   const problems = validateRun(raw, { dir });
-  if (!problems.length) problems.push(...carriedProblems(dir, raw));
+  if (!problems.length) problems.push(...runProblems(dir, raw));
   if (!problems.length) {
     console.log(`${join(dir, "run.json")}: valid`);
     return 0;

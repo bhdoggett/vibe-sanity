@@ -1,7 +1,8 @@
 /** `cli.ts master ...`: the commands that read and change the master checklist file. */
 import { readFileSync, writeFileSync } from "node:fs";
-import { resolve } from "node:path";
-import type { Args } from "./commands.ts";
+import { basename, join, resolve } from "node:path";
+import { type Args, readRaw, repoFlags, runDir, writeRaw } from "./commands.ts";
+import { parsePageState } from "./checklist.ts";
 import { gitStateOrNone, originUrl } from "./git.ts";
 import {
   findMaster,
@@ -14,7 +15,11 @@ import {
   writeLinks,
   writeMaster,
 } from "./master.ts";
-import type { MasterFile, MasterItem } from "./master.ts";
+import type { MasterFile, MasterItem, MasterRepo } from "./master.ts";
+import { itemRepos } from "./master-check.ts";
+import { repoStates } from "./master-run.ts";
+import { storeFor } from "./history.ts";
+import { allRunItems, type MasterRepoState, validateRun } from "./run.ts";
 
 const str = (args: Args, name: string): string | undefined => {
   const v = args.flags[name];
@@ -99,6 +104,89 @@ function cmdAddItem(m: MasterFile, args: Args): MasterFile {
   return m;
 }
 
+/** Drops the person's "done" ticks for these items: they were made against other code. */
+function untick(dir: string, ids: string[]): void {
+  const file = join(dir, "page-state.json");
+  let state;
+  try {
+    state = parsePageState(JSON.parse(readFileSync(file, "utf8")));
+  } catch {
+    return;
+  }
+  if (!state) return;
+  for (const id of ids) if (state[id]?.done) state[id].done = false;
+  writeFileSync(file, JSON.stringify(state, null, 2));
+}
+
+/**
+ * Records the other repos' commits again, and clears the result of every
+ * master item using a repo that changed, so it is run again.
+ */
+function cmdRefresh(args: Args): number {
+  const target = args.positional[1];
+  if (!target) {
+    console.error("master refresh needs <run>");
+    return 2;
+  }
+  const dir = runDir(target);
+  const run = readRaw(dir);
+  if (!run.master) {
+    console.error("this run has no master checklist; start one with `init --master`");
+    return 1;
+  }
+  const problems = validateRun(run, { dir });
+  if (problems.length) throw new Error(`run.json is not valid:\n- ${problems.join("\n- ")}`);
+  const { root } = gitStateOrNone(dir);
+  const store = storeFor(root);
+  const start = store.readMasterStart(basename(dir));
+  const own = start?.repo ?? run.master.repo;
+  const old = start?.repos ?? run.master.repos;
+
+  let listed: MasterRepo[] = [];
+  try {
+    listed = readMaster(run.master.path).repos;
+  } catch {
+    // Gone or broken mid-run: the recorded checkouts still work.
+  }
+  const names = Object.keys(old).filter((n) => n !== own);
+  const file: MasterFile = {
+    schema_version: 1,
+    app: run.master.app,
+    repos: names.map((name) => ({ name, remote: listed.find((r) => r.name === name)?.remote })),
+    areas: [],
+  };
+  const { given } = repoFlags(args);
+  const links = readLinks();
+  const found = repoStates(file, root, own, given, links);
+  // With no --repo and no link, look where it was last time.
+  const last: Record<string, string> = {};
+  for (const n of names) if (!found[n].commit && !given[n] && old[n].dir) last[n] = old[n].dir;
+  const repos: Record<string, MasterRepoState> = { ...old, ...repoStates(file, root, own, { ...given, ...last }, links) };
+
+  const changed = names.filter((n) => old[n].commit !== repos[n].commit || (old[n].dirty === true && !repos[n].dirty));
+  const cleared: string[] = [];
+  for (const item of allRunItems(run).filter((i) => i.origin === "master")) {
+    const began = start?.items.find((i) => i.id === item.id);
+    if (!itemRepos(run, { ...item, ...(began ? { repo: began.repo, uses: began.uses } : {}) }).some((n) => changed.includes(n))) continue;
+    delete item.status;
+    delete item.note;
+    item.evidence = [];
+    cleared.push(item.id);
+  }
+  run.master.repo = own;
+  run.master.repos = repos;
+  writeRaw(dir, run);
+  if (start) store.writeMasterStart(basename(dir), { ...start, repos });
+  untick(dir, cleared);
+
+  for (const n of names) {
+    if (!repos[n].commit) console.error(`${n}: no known checkout; pass --repo ${n}=<dir>`);
+    else if (repos[n].dirty) console.error(`${n}: has uncommitted changes; commit them, then refresh again`);
+  }
+  console.log(cleared.length ? `Cleared, run again: ${cleared.join(", ")}` : "Nothing to clear: no repo changed.");
+  return 0;
+}
+
 export async function cmdMaster(args: Args, agent: string): Promise<number> {
   void agent;
   const sub = args.positional[0];
@@ -106,6 +194,7 @@ export async function cmdMaster(args: Args, agent: string): Promise<number> {
   switch (sub) {
     case "find": return cmdFind(root, args);
     case "link": return cmdLink(root, args);
+    case "refresh": return cmdRefresh(args);
     case "add": case "remove": case "list": case "render": case "validate": {
       const path = findMaster(root, { flag: str(args, "master") });
       if (!path) {
