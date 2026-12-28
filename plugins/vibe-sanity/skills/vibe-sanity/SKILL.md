@@ -36,18 +36,24 @@ recording hook) and wins over the defaults here.
 
 1. Commit the work, or know that you haven't: a run records the commit and
    whether the tree was dirty, and the report says so.
-2. Start the run in the repo: `$CLI init --title "<PR title>"`. It prints the
-   run folder, `.vibe-sanity/runs/<branch>-<sha>/`, which ignores itself in git.
-3. Write the **how to run** note into `run.json`'s `how_to_run`: how to start
+2. Run `$CLI master find`. If it prints a path, ask the person, every time:
+   "Run the master checklist too? It has N checks, in <path>." Never assume an
+   answer. Ask before `init`, for release runs too. See "Master checklist".
+3. Start the run in the repo: `$CLI init --title "<PR title>"`, with
+   `--master` added if they said yes. It prints the run folder,
+   `.vibe-sanity/runs/<branch>-<sha>/`, which ignores itself in git.
+4. Write the **how to run** note into `run.json`'s `how_to_run`: how to start
    the app or server (the exact command), the URL, test accounts and seed
-   data, flags. The verifier gets this note and nothing else from you.
+   data, flags. The verifier gets this note and nothing else from you. With
+   master checks in the run, say how to start every repo they use.
 
 ## 2. Review (reviewer sub-agent)
 
 Start a sub-agent with fresh context. Give it **only**: the path of
 `$SKILL/roles/reviewer.md` to read and follow, the run folder, the diff
 (`git diff <base>...HEAD`, plus uncommitted changes if any), the PR
-description and the linked issue. **Not** your conversation, your plan or
+description and the linked issue, and the master file's path if `master find`
+printed one (also when the person said no to running it). **Not** your conversation, your plan or
 your opinion of what is risky: the point is that it doesn't share your blind
 spots.
 
@@ -70,6 +76,14 @@ person; don't edit the item). Commit, then send the verifier back with the
 ids of the affected items only. Increase `rounds` in `run.json` each time.
 Two rounds is the usual limit: after that, leave failures as `fail`; the
 report shows them.
+
+With master checks in the run, a commit also unsettles them:
+
+- **A commit in this repo:** master checks that passed on the older commit no
+  longer count. `$CLI validate <run>` lists them; add their ids to the recheck.
+- **A commit in another repo:** run `$CLI master refresh <run>`. It records
+  the new commit and clears the results of the master checks that use that
+  repo. Send the verifier back with the ids it prints.
 
 ## 5. The person (serve)
 
@@ -109,6 +123,49 @@ prints it instead. Recordings stay local unless `--upload-evidence` (never
 for a fork's PR; a public repo also needs `--public`): they go to a
 `vibe-sanity-evidence` branch through the API, without touching the
 checkout.
+
+## Master checklist
+
+One curated list of checks for all of an app's major functions, run before
+major deploys whether or not anything near them changed. It is a JSON file,
+`vibe-sanity.master.json`, at the root of the app's main repo (or any path,
+with `--master <path>`). Only checks a person ticked get in, unless someone
+adds one with `master add` or edits the file. Results never go in it.
+
+`$CLI init --master` adds its checks to the run, to be run fresh: they are
+never carried over, and there is no cap on them. It refuses if a run already
+exists for this branch and commit.
+
+A master check can pass only when every repo it uses has a known, clean,
+unchanged checkout. `init` names the repos it doesn't know and how to fix
+that. For an app in several repos:
+
+- In each other repo, `$CLI master link --checkout` records where it is; or
+  pass `--repo <name>=<dir>` to `init`.
+- In a repo that doesn't hold the file, `$CLI master link <path>` says where
+  it is.
+
+**The first list**, when the person asks for one:
+
+1. `$CLI master init --app <name> [--repo <name>=<dir>]...` (one `--repo` per
+   other repo). It writes an empty draft and prints its path, then each
+   repo's name and folder.
+2. Start a sub-agent with fresh context. Give it the path of
+   `$SKILL/roles/cartographer.md`, the draft's path and the repos' names and
+   folders, and nothing else.
+3. Run `$CLI master review <draft>` in the background, like `serve`, and give
+   the person the URL. Every check starts ticked; they untick what to drop.
+   When they press the Send button, the ticked checks are written to the
+   master file and the draft is deleted. Unticks are kept in
+   `<draft>.state.json` beside the draft until then. Commit neither file.
+
+**Promotion** is how the list grows. The reviewer flags checks that cover a
+major function, and the page lists them under "Promote to master checklist",
+unticked. On Done (or `$CLI master promote <run>`) the ticked ones are added
+to the master file. Tell the person the file changed and should be committed;
+evidence taken while it is uncommitted is marked as such. If the run has
+master checks and is in the file's repo, share the report before that commit:
+after it, they need running again.
 
 ## Release runs
 
@@ -173,6 +230,19 @@ $CLI history  save <run>                              copy a run into this repo'
 $CLI history  list                                    the saved runs for this repo
 $CLI clean    [--days 30] [--keep 20] [--gone] [--dry-run]   delete old runs and saved runs; only when asked
 $CLI share    <run> [--dry-run] [--upload-evidence [--public]] [--pr <n>]
+
+$CLI init     ... --master [<path>] [--repo <name>=<dir>]   add the master checks to the run
+$CLI master find                                      the master file for this repo, or nothing
+$CLI master init --app <name> [--repo <name>=<dir>]... [--output <path>]   start the first list's draft
+$CLI master review <draft>                            the person prunes it
+$CLI master link [<path>] [--checkout]                where the file is; where this repo is
+$CLI master add --area <heading> --id <id> --text <text> [--repo <name>] ...
+$CLI master remove <id>
+$CLI master list
+$CLI master render [--output <md>]                    the list as markdown
+$CLI master validate
+$CLI master promote <run>                             add the ticked candidates
+$CLI master refresh <run> [--repo <name>=<dir>]...    record the other repos' commits again
 ```
 
 Statuses: `pass` (seen working), `fail` (seen broken, or found broken in

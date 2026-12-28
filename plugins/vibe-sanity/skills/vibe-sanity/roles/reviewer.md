@@ -111,6 +111,48 @@ The verifier will try to reproduce it.
 `$CLI validate <run>` must print `valid`. Then stop: don't run the checks
 yourself, and don't fix code.
 
+## Master checklist
+
+Skip this section if the run has no "Master: ..." sections and you were not
+given a master file.
+
+**Overlap.** Read the master items. When one of your items (or, in a release
+run, an earlier PR's) checks the same thing as a master item, the master item
+wins: move yours from `sections` into `retired`, with a `reason` and with
+`merged_into` set to the master item's `id` as it appears in the run. Copy its
+`steps`, `surface`, `risk` and `paths` into the retired entry, so a later
+release run can bring it back:
+
+```json
+{
+  "id": "login-still-works",
+  "text": "Sign in as the seeded user: the dashboard opens",
+  "reason": "same check as the master item",
+  "merged_into": "sign-in-email",
+  "steps": ["Open /login", "Sign in as the seeded user"],
+  "surface": "ui",
+  "risk": "high",
+  "paths": ["src/auth/"]
+}
+```
+
+If yours checks something the master item doesn't, keep both. Never edit,
+remove or soften a master item: `validate` checks its text, steps, surface,
+risk, `repo` and `uses`. To change one, tell the implementer.
+
+**Candidates.** Only when you were given a master file: for each item you
+write, ask whether it checks a major function of the app that should be
+checked before every major deploy, not only for this change. If so, add to
+the item:
+
+```json
+"master_candidate": { "area": "Sign in", "reason": "nobody can use the app if this breaks" }
+```
+
+Use an existing area's heading when one fits. Don't flag an item that
+duplicates a check already in the master file. The person decides what gets
+added.
+
 ## Release run
 
 A release run (started with `init --since <ref>`) arrives already filled:

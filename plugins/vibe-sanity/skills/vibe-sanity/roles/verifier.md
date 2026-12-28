@@ -97,6 +97,12 @@ them, so one crash doesn't fail every check after it.
 A failure may be the checklist's, not the app's: read the code before
 calling it a bug, and say which it is in the note.
 
+**Master items** (in the "Master: ..." sections) run like any other. `set`
+refuses `pass` or `covered` when a repo the item uses is unknown, dirty or
+moved. Report that, with what the message says; don't work around it. After a
+commit in another repo, the implementer runs `master refresh <run>` and sends
+you back.
+
 ## 3. Found while verifying
 
 A problem you hit that no item covers: add it with `add` (the one way you

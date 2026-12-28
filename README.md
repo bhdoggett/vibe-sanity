@@ -160,6 +160,22 @@ last version, public download links, store listings) get the status
 `after_release`. They are listed apart, outside the go/no-go; after
 publishing, serve the run again, tick them, and run `report`.
 
+## Master checklist
+
+A run checks one change. A master checklist is one curated list for the whole
+app, so a major deploy also catches what broke without anyone touching it. It
+is a JSON file, `vibe-sanity.master.json`, usually at the root of the app's
+main repo, and it can cover several repos.
+
+- When the file exists, the agent asks you each time whether to run it too. On
+  yes, its checks join the same run, page and report, and always run fresh.
+- A master check passes only when every repo it uses is checked out, clean and
+  unchanged since it was recorded.
+- To start the list, ask the agent for one: a fresh agent drafts it from your
+  repos, and you untick what to drop before anything is saved.
+- It grows from PR runs: checks of major functions are offered on the page,
+  and only the ones you tick are added.
+
 ## Trust limits and privacy
 
 - The tool checks that evidence exists, is the right kind, and hasn't changed

@@ -5,6 +5,7 @@
 //
 //   node cli.ts init     [--title <text>] [--repo <dir>]          make the run folder, print its path
 //   node cli.ts init     --since <ref> [--title <text>]           a release run from the saved runs of PRs merged since <ref>
+//   node cli.ts init     --master [<path>] [--repo <name>=<dir>]... [--since <ref>]   add the master checklist's items
 //   node cli.ts validate <run>                                    list every problem with run.json
 //   node cli.ts set      <run> <item-id> <status> [--note <text>] set a status; refused without the evidence it needs
 //   node cli.ts add      <run> --section <heading> --id <id> --text <text> [--surface ui|api|cli|other]
