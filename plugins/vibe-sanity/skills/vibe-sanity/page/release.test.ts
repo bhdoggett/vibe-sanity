@@ -741,3 +741,49 @@ test("findSources brings in a run it can't place when the PR has no other, and c
   const sure = saveSnapshot(store, snapRun("feat", "9".repeat(40), [item("b", head)]));
   assert.deepEqual((await findSources(root, since, head, store, env)).runs.map((r) => r.name), [sure]);
 });
+
+test("a check a person marked as a problem comes into a release run to run again", async () => {
+  const problem = { problem: true, note: "Wrong total" };
+  const cases: { name: string; first: object; second?: object; secondStatus?: "pass"; carried: boolean }[] = [
+    { name: "marked in the run it passed in", first: problem, carried: false },
+    { name: "marked in a later run that had no result for it", first: {}, second: problem, carried: false },
+    { name: "passed again in a later run", first: problem, second: {}, secondStatus: "pass", carried: true },
+    { name: "only the page's copy of an older fail", first: { problem: true, seeded: true }, carried: true },
+  ];
+  for (const c of cases) {
+    const root = mkdtempSync(join(tmpdir(), "vs-rel-"));
+    git(root, "init", "-q", "-b", "main");
+    const since = commitFile(root, "README", "readme\n");
+    git(root, "checkout", "-q", "-b", "feat");
+    const store = newStore();
+    const save = (file: string, status: "pass" | undefined, state: object, day: number) => {
+      const commit = commitFile(root, file, "x\n");
+      const evidence: Evidence[] = status ? [{ kind: "code", origin: "verifier", summary: "s", text: "t", commit }] : [];
+      const run = snapRun("feat", commit, [{ id: "total", text: "Total", origin: "review", ...(status ? { status } : {}), paths: ["one"], evidence }], { created_at: `2026-12-0${day}T00:00:00.000Z` });
+      const dir = mkdtempSync(join(tmpdir(), "vs-snap-"));
+      writeFileSync(join(dir, "run.json"), JSON.stringify(run));
+      writeFileSync(join(dir, "page-state.json"), JSON.stringify({ total: state }));
+      store.save(dir);
+    };
+    save("one", "pass", c.first, 1);
+    if (c.second) save("two", c.secondStatus, c.second, 2);
+    git(root, "checkout", "-q", "main");
+    git(root, "merge", "-q", "--no-ff", "feat");
+    const head = git(root, "rev-parse", "HEAD");
+    const sources = await findSources(root, since, head, store, NO_HOST_ENV);
+    const { run, start } = buildRelease(newRun({ title: "R", branch: "main", commit: head, dirty: false }), mkdtempSync(join(tmpdir(), "vs-out-")), since, sources, root);
+    const [it] = allRunItems(run);
+    assert.deepEqual([it.id, it.status, it.carried !== undefined, start.checks[0].carried], ["total", c.carried ? "pass" : undefined, c.carried, c.carried], c.name);
+
+    // One carried before this rule, or marked after the release run began, is refused.
+    if (c.name === cases[0].name) {
+      const [saved] = allRunItems(sources.runs[0].run);
+      const name = runFolderName("main", head);
+      store.writeStart(name, { ...start, checks: [{ ...start.checks[0], carried: true }] });
+      const carried = { ...saved, carried: { run: sources.runs[0].name, branch: "feat", commit: saved.evidence[0].commit } };
+      const problems = checkCarried({ ...run, sections: [{ heading: "feat", items: [carried] }] }, name, root, store);
+      assert.equal(problems.length, 1);
+      assert.match(problems[0], /a person marked it as a problem/);
+    }
+  }
+});

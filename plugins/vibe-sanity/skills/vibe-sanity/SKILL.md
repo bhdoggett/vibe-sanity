@@ -122,7 +122,8 @@ $CLI init --since <ref> --title "<title>"
 (`<ref>` is a tag, branch or commit.) Checks that passed on an earlier PR and
 whose files haven't changed come in with that result, as "carried over"; so do
 checks covered by tests. The rest come in without a status, and so does
-anything only a person ticked: they tick it again for the release. Then
+anything only a person ticked: they tick it again for the release. A check the person marked as a problem
+runs again too, unless a later run of that PR passed it. Then
 follow the normal flow above. Give the reviewer the diff `<ref>..HEAD` and tell it to follow the "Release run"
 section of `$SKILL/roles/reviewer.md`. The verifier runs every item without a
 status, as always. Commit before `validate`: a carried check with uncommitted

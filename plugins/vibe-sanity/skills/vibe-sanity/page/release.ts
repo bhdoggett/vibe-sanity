@@ -5,9 +5,10 @@
  */
 import { copyFileSync, existsSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { carryDecision, newestResult } from "./carry.ts";
+import { carryDecision, markedProblem, newestResult } from "./carry.ts";
 import { branchTips, commitDate, commitExists, commitsInRange, isAncestor, mergeMessages, originUrl, pathsDirty, tipsWith, workIsIn } from "./git.ts";
 import type { HistoryStore, ReleaseStart, SavedRunInfo, StartCheck } from "./history.ts";
+import type { PageState } from "./checklist.ts";
 import { detectHost, hostFor, matchPrs } from "./prhost.ts";
 import { allRunItems, insideRun, sha256File } from "./run.ts";
 import type { Run, RunItem } from "./run.ts";
@@ -23,7 +24,7 @@ export interface SourcePr {
 export interface Sources {
   prs: SourcePr[];
   /** Saved runs per PR, oldest first within a PR. */
-  runs: { pr: SourcePr; name: string; run: Run; dir: string }[];
+  runs: { pr: SourcePr; name: string; run: Run; state: PageState; dir: string }[];
   /** First-parent commits in the range no PR or saved run explains: "<short sha> <subject>". */
   unmatched: string[];
   hostNote: string;
@@ -149,7 +150,7 @@ export async function findSources(
     for (const info of saved) {
       if (info.branch !== pr.branch || ownerPr(root, info, prs) !== pr) continue;
       const got = store.read(info.name);
-      if (got) runs.push({ pr, name: info.name, run: got.run, dir: got.dir });
+      if (got) runs.push({ pr, name: info.name, run: got.run, state: got.state, dir: got.dir });
     }
   }
   return { prs, runs, unmatched, hostNote: note };
@@ -232,9 +233,11 @@ export function buildRelease(base: Run, runDir: string, since: string, sources: 
       }
       used.add(id);
 
+      // Not when a person marked it as a problem in that run or a later one: only a newer result settles that.
+      const problem = snaps.slice(snaps.indexOf(snap)).some((s) => markedProblem(s.state, savedId));
       // Not with uncommitted changes under its paths: validate would refuse it.
       const carry =
-        carryDecision(saved, root, head).carry && evidenceIntact(saved, snap.dir) && pathsDirty(root, saved.paths ?? []) === false;
+        !problem && carryDecision(saved, root, head).carry && evidenceIntact(saved, snap.dir) && pathsDirty(root, saved.paths ?? []) === false;
       const item: RunItem = {
         id,
         text: saved.text,
