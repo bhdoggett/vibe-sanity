@@ -80,7 +80,7 @@ export interface RunItem {
   carried?: Carried;
   /** For a master item: the repo (name in `master.repos`) whose checkout it runs against. */
   repo?: string;
-  /** For a master item: ids of the master items it builds on. */
+  /** For a master item: the other repos (names in `master.repos`) the check also runs through. */
   uses?: string[];
   /** A check worth adding to the master file, for the person to approve. */
   master_candidate?: { area: string; reason: string };
@@ -257,7 +257,8 @@ export function validateRun(raw: unknown, opts: ValidateOptions): string[] {
     if (!isText(s.heading)) p(where, "heading is required");
     if (!Array.isArray(s.items)) return p(where, "items must be an array");
     s.items.forEach((it: any, ii: number) => {
-      count++;
+      // Master items come from the master file, not the reviewer.
+      if (it?.origin !== "master") count++;
       const at = isText(it?.id) ? `item ${it.id}` : `${where} item ${ii + 1}`;
       if (!it || typeof it !== "object") return p(at, "not an object");
       if (!isText(it.id) || !ID.test(it.id)) p(at, "id must be lowercase letters, digits and dashes");
@@ -269,10 +270,13 @@ export function validateRun(raw: unknown, opts: ValidateOptions): string[] {
       if (it.status !== undefined && !STATUSES.includes(it.status)) p(at, `status must be one of ${STATUSES.join(", ")}`);
       if (it.note !== undefined && typeof it.note !== "string") p(at, "note must be text");
       if (it.repo !== undefined && !isText(it.repo)) p(at, "repo must be text");
-      if (it.uses !== undefined && !textList(it.uses)) p(at, "uses must be a list of master item ids");
+      if (it.uses !== undefined && !textList(it.uses)) p(at, "uses must be a list of repo names");
       const mc = it.master_candidate;
       if (mc !== undefined && (!mc || typeof mc !== "object" || !isText(mc.area) || !isText(mc.reason))) {
         p(at, "master_candidate needs area and reason");
+      }
+      if (mc !== undefined && it.origin === "master") {
+        p(at, "master_candidate is only for the run's own items; a master item is in the master file already");
       }
       const c = it.carried;
       if (c !== undefined) {
@@ -339,6 +343,7 @@ export function validateRun(raw: unknown, opts: ValidateOptions): string[] {
       }
     });
   });
+  if (Array.isArray(run.retired)) count += run.retired.length;
   if (count === 0) p("run", "no items: the reviewer has not written the checklist yet");
   return problems;
 }

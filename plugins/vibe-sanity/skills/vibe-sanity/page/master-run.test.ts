@@ -58,6 +58,12 @@ function setup(master: unknown = MASTER) {
   return { a, b };
 }
 const runIn = (dir: string) => JSON.parse(readFileSync(join(dir, "run.json"), "utf8"));
+/** What the reviewer leaves: here one retired item, so a master-only run counts as reviewed. */
+const reviewed = (dir: string) => {
+  const run = runIn(dir);
+  run.retired = [{ id: "old", text: "Old check", reason: "same as login", merged_into: "login" }];
+  writeFileSync(join(dir, "run.json"), JSON.stringify(run, null, 2));
+};
 
 test("masterSections: one section per area, origin master, no status", () => {
   const s = masterSections(MASTER);
@@ -143,6 +149,7 @@ test("init --repo <dir> keeps its meaning", () => {
 test("report holds back a tick on an item whose repo is unknown, and prints no local path", () => {
   const { a } = setup();
   const dir = cli(a, "init", "--master").out.trim();
+  reviewed(dir);
   writeFileSync(join(dir, "page-state.json"), JSON.stringify({ login: { done: true } }));
   const r = cli(a, "report", dir);
   assert.equal(r.code, 0, r.err);

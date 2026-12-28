@@ -495,7 +495,7 @@ test("page: a run's items are keyed by id; a markdown checklist's by position", 
 });
 
 test("master fields validate", () => {
-  const ok = makeRun([item("m", { origin: "master", repo: "app", uses: ["login"], master_candidate: { area: "Login", reason: "new flow" } })], {
+  const ok = makeRun([item("m", { origin: "master", repo: "app", uses: ["login"] }), item("r", { master_candidate: { area: "Login", reason: "new flow" } })], {
     master: { path: "/m.md", sha256: "ab", app: "App", ids: ["m"], repo: "app", repos: { app: { dir: "/a", commit: C1, dirty: false }, api: {} } },
     master_ref: { path: "/m.md" },
     promoted: ["x"],
@@ -506,6 +506,18 @@ test("master fields validate", () => {
   const p = validateRun(bad, { dir: runDirWith(), files: false });
   assert.ok(p.some((x) => x.startsWith("item m: master_candidate")));
   assert.ok(p.includes("item m: a master item is never carried"));
+  // A master item is in the master file already: it can't be a candidate.
+  const cand = makeRun([item("m", { origin: "master", master_candidate: { area: "A", reason: "x" } })]);
+  assert.ok(validateRun(cand, { dir: runDirWith(), files: false }).includes("item m: master_candidate is only for the run's own items; a master item is in the master file already"));
+});
+
+test("a run holding only master items is not reviewed yet; a retired item counts as reviewed", () => {
+  const master = { path: "/m.md", sha256: "ab", app: "App", ids: ["m"], repo: "app", repos: { app: {} } };
+  const only = makeRun([item("m", { origin: "master" })], { master });
+  assert.deepEqual(problems(only), ["run: no items: the reviewer has not written the checklist yet"]);
+  const retired = makeRun([item("m", { origin: "master" })], { master, retired: [{ id: "o", text: "t", reason: "same as m", merged_into: "m" }] });
+  assert.deepEqual(problems(retired), []);
+  assert.deepEqual(problems(makeRun([item("m", { origin: "master" }), item("r")], { master })), []);
 });
 
 test("the page and report label master items", () => {

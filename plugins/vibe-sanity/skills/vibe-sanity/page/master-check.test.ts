@@ -71,6 +71,8 @@ function setup(opts: { unknown?: boolean; master?: MasterFile } = {}) {
     f(run);
     writeFileSync(join(dir, "run.json"), JSON.stringify(run, null, 2));
   };
+  // The reviewer has been: a master-only run is not reviewed yet.
+  edit((run) => { run.retired = [{ id: "old", text: "Old check", reason: "same as login", merged_into: "login" }]; });
   const item = (id: string) => read().sections.flatMap((s: any) => s.items).find((i: any) => i.id === id);
   const evidence = (id: string) => assert.equal(cli("run", dir, "--item", id, "--", process.execPath, "-e", "1").code, 0);
   const pass = (...ids: string[]) => {
