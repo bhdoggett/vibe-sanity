@@ -372,6 +372,8 @@ test("renderHtml: the banners sit in the header's flow; the saved label can't pu
   assert.ok(served.indexOf('id="server-stopped"') < served.indexOf('<div class="head">'), "above the title");
   assertEquals(/\.banner \{[^}]*position: fixed/.test(served), false);
   assert.match(served, /#saved \{[^}]*text-overflow: ellipsis/);
+  // Room for "Saving…", "Saved" and "Not saved", so the dock keeps its width while saving.
+  assert.match(served, /#saved \{[^}]*min-width: 9ch/);
 });
 
 test("renderHtml: a section's count leaves out unticked after-release checks, as the tally does", () => {
