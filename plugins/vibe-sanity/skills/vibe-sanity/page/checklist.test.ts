@@ -306,6 +306,8 @@ test("steps are numbered lines that can be marked followed, in step with the tes
   assertEquals(parsePageState({ "0.1": { steps: [0, 1] } }), { "0.1": { steps: [0, 1] } });
   assertEquals(parsePageState({ "0.1": { steps: ["0"] } }), null);
   assertEquals(parsePageState({ "0.1": { steps: [-1] } }), null);
+  assertEquals(parsePageState({ m: { done: true, commit: "abc1234" } }), { m: { done: true, commit: "abc1234" } });
+  assertEquals(parsePageState({ m: { done: true, commit: "HEAD" } }), null);
 });
 
 test("the results name the agent that ran the tests", () => {

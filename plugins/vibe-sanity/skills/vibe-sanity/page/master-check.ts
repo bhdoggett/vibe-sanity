@@ -5,10 +5,34 @@
  */
 import { basename } from "node:path";
 import { dirtyBeside, gitState, type GitState, gitStateOrNone, isAncestor, sameBeside } from "./git.ts";
+import type { PageState } from "./checklist.ts";
 import { type HistoryStore, type MasterStart, storeFor } from "./history.ts";
 import { allRunItems, type MasterRepoState, type Run, type RunItem } from "./run.ts";
 
 const short = (sha: string) => sha.slice(0, 7);
+
+/** A person's tick on a master item: the commit it was made on, when known. */
+export interface Tick {
+  commit?: string;
+}
+
+/**
+ * The page state to save: each master item's tick carries the commit it was
+ * made on. A tick that was already saved keeps its commit; a new one gets
+ * `head`. Whatever commit the page sent is ignored.
+ */
+export function stampTicks(run: Run, next: PageState, prior: PageState, head: string): PageState {
+  const master = new Set(allRunItems(run).filter((i) => i.origin === "master").map((i) => i.id));
+  const out: PageState = {};
+  for (const [id, entry] of Object.entries(next)) {
+    const { commit: _sent, ...rest } = entry;
+    if (master.has(id) && rest.done === true) {
+      const before = prior[id];
+      out[id] = { ...rest, commit: before?.done === true && before.commit ? before.commit : head };
+    } else out[id] = rest;
+  }
+  return out;
+}
 
 /** The master repos an item runs against: its `repo` (the run's own when unset) and its `uses`. */
 export function itemRepos(run: Run, item: RunItem): string[] {
@@ -31,7 +55,7 @@ function head(dir: string): GitState | undefined {
  * Any other repo must be as recorded: known, clean, and still on that commit,
  * with no uncommitted changes since.
  */
-function blockReason(run: Run, item: RunItem, name: string, root: string): { why: string; fix: string } | null {
+function blockReason(run: Run, item: RunItem, name: string, root: string, tick?: Tick): { why: string; fix: string } | null {
   const refresh = "`master refresh <run>`";
   const unknown = {
     why: "unknown",
@@ -42,12 +66,15 @@ function blockReason(run: Run, item: RunItem, name: string, root: string): { why
     const g = head(root);
     if (!g) return unknown;
     const file = run.master!.path;
-    const newest = item.evidence.at(-1);
+    // A person's tick stands in for the evidence: it holds on the commit it was made on.
+    const newest = tick ? undefined : item.evidence.at(-1);
     if (newest?.dirty || (g.dirty && dirtyBeside(g.root, file))) {
       return { why: "had uncommitted changes", fix: `${dirtyFix} run the item again` };
     }
-    if (newest && !sameBeside(g.root, newest.commit, g.commit, file)) {
-      return { why: `moved from ${short(newest.commit)} to ${short(g.commit)}`, fix: "run the item again" };
+    if (tick && !tick.commit) return { why: "ticked with no commit recorded", fix: "tick it again on the page" };
+    const at = tick?.commit ?? newest?.commit;
+    if (at && !sameBeside(g.root, at, g.commit, file)) {
+      return { why: `moved from ${short(at)} to ${short(g.commit)}`, fix: tick ? "check it again and tick it again" : "run the item again" };
     }
     return null;
   }
@@ -81,11 +108,14 @@ export function blockedRepos(run: Run, item: RunItem, root: string): string[] {
   return itemRepos(run, item).filter((name) => blockReason(run, item, name, root) !== null);
 }
 
-/** As `blockedRepos`, with why, as the report words it: "api unknown". */
-export function blockedReasons(run: Run, item: RunItem, root: string): string[] {
+/**
+ * As `blockedRepos`, with why, as the report words it: "api unknown". With
+ * `tick`, the person ticked it: the tick's commit is checked, not the evidence.
+ */
+export function blockedReasons(run: Run, item: RunItem, root: string, tick?: Tick): string[] {
   if (!run.master || item.origin !== "master") return [];
   return itemRepos(run, item).flatMap((name) => {
-    const block = blockReason(run, item, name, root);
+    const block = blockReason(run, item, name, root, tick);
     return block ? [`${name} ${block.why}`] : [];
   });
 }

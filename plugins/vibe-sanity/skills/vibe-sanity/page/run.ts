@@ -563,7 +563,7 @@ export function buildReport(
   state: PageState,
   head: string,
   headDirty: boolean,
-  opts: { repo?: string; root?: string; blocked?: (item: RunItem) => string[]; startMissing?: boolean } = {},
+  opts: { repo?: string; root?: string; blocked?: (item: RunItem, tick?: { commit?: string }) => string[]; startMissing?: boolean } = {},
 ): Report {
   const items: ReportItem[] = [];
   const byId = pageStateForRun(run, state);
@@ -585,7 +585,8 @@ export function buildReport(
           : st === "fail" ? "failed" : st === "skip" ? "skipped" : st === "after_release" ? "after_release" : "needs_person";
         decidedBy = st ? `verifier: ${st}` : "not run";
       }
-      const held = bucket === "passed" ? opts.blocked?.(item) ?? [] : [];
+      const tick = person?.done ? { ...(person.commit ? { commit: person.commit } : {}) } : undefined;
+      const held = bucket === "passed" ? opts.blocked?.(item, tick) ?? [] : [];
       if (held.length) {
         bucket = "needs_person";
         if (person?.done) heldTicks++;

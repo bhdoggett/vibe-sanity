@@ -396,3 +396,30 @@ test("refresh also clears own-repo items whose evidence is from an older commit"
   assert.equal(t.item("invoice").status, "pass");
   assert.equal(t.cli("validate", t.dir).code, 0);
 });
+
+test("a person's tick on an own-repo master item holds only on the commit it was made on", () => {
+  const t = setup();
+  const tick = (state: object) => writeFileSync(join(t.dir, "page-state.json"), JSON.stringify(state));
+  const report = () => {
+    const r = t.cli("report", t.dir);
+    assert.equal(r.code, 0, r.err);
+    return r.out;
+  };
+  // Unstamped: made before ticks recorded their commit, or written by hand.
+  tick({ home: { done: true } });
+  assert.match(report(), /person: checked, but repo web ticked with no commit recorded/);
+  const at = git(t.a, "rev-parse", "HEAD");
+  tick({ home: { done: true, commit: at } });
+  assert.match(report(), /Master checklist \(demo\): 1 of 3 passed/);
+  // Committing only the master file keeps it.
+  writeFileSync(t.file, readFileSync(t.file, "utf8").replace("Home loads", "Home loads fast"));
+  git(t.a, "commit", "-q", "-am", "master");
+  assert.match(report(), /Master checklist \(demo\): 1 of 3 passed/);
+  // A code commit does not.
+  writeFileSync(join(t.a, "fix.txt"), "fix");
+  git(t.a, "add", "fix.txt");
+  git(t.a, "commit", "-q", "-m", "fix");
+  const out = report();
+  assert.match(out, new RegExp(`person: checked, but repo web moved from ${at.slice(0, 7)} to \\w{7}`));
+  assert.match(out, /Master checklist \(demo\): 0 of 3 passed/);
+});

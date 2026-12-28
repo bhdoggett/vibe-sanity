@@ -11,7 +11,7 @@ import { keyId, type PageState, parsePageState, parseResults, renderHtml, resolv
 import { commitExists, type GitState, gitState, gitStateOrNone, isAncestor, pathsDirty, repoName, resolveRef } from "./git.ts";
 import { checkCarried } from "./carry.ts";
 import { findMaster } from "./master.ts";
-import { blockedReasons, masterProblems, masterStartMissing } from "./master-check.ts";
+import { blockedReasons, masterProblems, masterStartMissing, stampTicks } from "./master-check.ts";
 import { addMaster, promote } from "./master-run.ts";
 import { openPrNumber } from "./prhost.ts";
 import { buildRelease, findSources } from "./release.ts";
@@ -661,7 +661,7 @@ export function reportOpts(dir: string, run: Run, repo?: string) {
   return {
     repo,
     root,
-    blocked: (item: RunItem) => blockedReasons(run, item, root),
+    blocked: (item: RunItem, tick?: { commit?: string }) => blockedReasons(run, item, root, tick),
     startMissing: masterStartMissing(dir, run),
   };
 }
@@ -937,7 +937,8 @@ async function serveRun(dir: string, args: Args, agent: string, servingFile: str
     save: async (state, finished) => {
       // Keyed by item id; a page still sending positions (an old tab) is mapped.
       const fresh = current();
-      const byId = pageStateForRun(fresh, state);
+      // A master item's tick holds on the commit it was made on: HEAD now, for a new one.
+      const byId = stampTicks(fresh, pageStateForRun(fresh, state), readState(dir, fresh), gitStateOrNone(dir).commit);
       writeFileSync(join(dir, "page-state.json"), JSON.stringify({ ...byId }, null, 2));
       if (finished) writeFileSync(join(dir, "finished"), new Date().toISOString() + "\n");
       writeReport(dir, fresh, byId, { repo });

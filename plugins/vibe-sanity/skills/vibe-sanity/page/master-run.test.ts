@@ -150,7 +150,7 @@ test("report holds back a tick on an item whose repo is unknown, and prints no l
   const { a } = setup();
   const dir = cli(a, "init", "--master").out.trim();
   reviewed(dir);
-  writeFileSync(join(dir, "page-state.json"), JSON.stringify({ login: { done: true } }));
+  writeFileSync(join(dir, "page-state.json"), JSON.stringify({ login: { done: true, commit: git(a, "rev-parse", "HEAD") } }));
   const r = cli(a, "report", dir);
   assert.equal(r.code, 0, r.err);
   assert.ok(r.out.includes("person: checked, but repo api unknown"), r.out);
@@ -256,7 +256,7 @@ test("after a promotion dirties only the master file, a tick on an own-repo mast
   const dir = promoRun(a, [candidate("export", "Reports")], undefined, "--master", "--repo", `api=${b}`);
   assert.equal(cli(a, "master", "promote", dir).code, 0);
   assert.match(git(a, "status", "--porcelain"), /vibe-sanity\.master\.json/);
-  writeFileSync(join(dir, "page-state.json"), JSON.stringify({ login: { done: true } }));
+  writeFileSync(join(dir, "page-state.json"), JSON.stringify({ login: { done: true, commit: git(a, "rev-parse", "HEAD") } }));
   const r = cli(a, "report", dir);
   assert.equal(r.code, 0, r.err);
   assert.ok(!r.out.includes("had uncommitted changes"), r.out);
@@ -297,4 +297,47 @@ test("Done on the page promotes", async (t) => {
   assert.ok(out.includes(`Added 1 check to ${join(a, FILE)}: x.`), out);
   assert.equal(masterIn(a).areas[2].items[0].id, "x");
   assert.deepEqual(runIn(dir).promoted, ["x"]);
+});
+
+test("serve stamps HEAD on a master item's tick, and keeps the stamp while it stays ticked", async (t) => {
+  const { a, b } = setup();
+  const dir = cli(a, "init", "--master", "--repo", `api=${b}`).out.trim();
+  reviewed(dir);
+  const child = spawn(process.execPath, [CLI, "serve", dir, "--no-open"], {
+    cwd: a,
+    env: { ...process.env, VIBE_SANITY_DATA: DATA, VIBE_SANITY_CONFIG: CONFIG },
+  });
+  t.after(() => void child.kill());
+  let out = "";
+  const url = await new Promise<string>((ready, failed) => {
+    const seen = (chunk: Buffer) => {
+      out += chunk;
+      const m = out.match(/http:\/\/127\.0\.0\.1:\d+\/\S*/);
+      if (m) ready(m[0]);
+    };
+    child.stdout.on("data", seen);
+    child.stderr.on("data", seen);
+    child.on("exit", () => failed(new Error(out)));
+  });
+  const headers = { origin: new URL(url).origin, "content-type": "application/json" };
+  const put = async (state: object) => {
+    const r = await fetch(new URL("state", url), { method: "PUT", headers, body: JSON.stringify(state) });
+    assert.equal(r.status, 204);
+    return JSON.parse(readFileSync(join(dir, "page-state.json"), "utf8"));
+  };
+  const first = git(a, "rev-parse", "HEAD");
+  // A page can't set the stamp itself.
+  let saved = await put({ invoice: { done: true, commit: "f".repeat(40) } });
+  assert.equal(saved.invoice.commit, first);
+  writeFileSync(join(a, "fix.txt"), "fix");
+  git(a, "add", "fix.txt");
+  git(a, "commit", "-q", "-m", "fix");
+  const second = git(a, "rev-parse", "HEAD");
+  saved = await put({ invoice: { done: true }, login: { done: true } });
+  assert.equal(saved.invoice.commit, first, "a tick kept across a commit keeps its commit");
+  assert.equal(saved.login.commit, second);
+  saved = await put({ invoice: { done: false }, login: { done: true } });
+  assert.equal(saved.invoice.commit, undefined);
+  saved = await put({ invoice: { done: true }, login: { done: true } });
+  assert.equal(saved.invoice.commit, second, "ticked again, it gets the commit now");
 });

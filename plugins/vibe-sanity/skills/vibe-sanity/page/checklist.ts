@@ -208,16 +208,18 @@ export function itemIndex(list: Checklist): IndexedItem[] {
 
 /** What the page saves per test id. */
 /** steps: the indexes of the steps marked as followed. */
-export type PageState = Record<string, { done?: boolean; skipped?: boolean; problem?: boolean; note?: string; seeded?: boolean; steps?: number[] }>;
+/** commit: on a master item's tick, the HEAD it was made on; set by serve, never by the page. */
+export type PageState = Record<string, { done?: boolean; skipped?: boolean; problem?: boolean; note?: string; seeded?: boolean; steps?: number[]; commit?: string }>;
 
 /** The page's saved state, or null when it is not one. */
 export function parsePageState(raw: unknown): PageState | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   for (const v of Object.values(raw)) {
     if (!v || typeof v !== "object") return null;
-    const { done, skipped, problem, note, seeded, steps } = v as Record<string, unknown>;
+    const { done, skipped, problem, note, seeded, steps, commit } = v as Record<string, unknown>;
     if ([done, skipped, problem, seeded].some((b) => b !== undefined && typeof b !== "boolean")) return null;
     if (note !== undefined && typeof note !== "string") return null;
+    if (commit !== undefined && (typeof commit !== "string" || !/^[0-9a-f]{7,40}$/.test(commit))) return null;
     if (steps !== undefined && !(Array.isArray(steps) && steps.every((n) => Number.isInteger(n) && n >= 0))) return null;
   }
   return raw as PageState;
