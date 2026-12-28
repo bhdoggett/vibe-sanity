@@ -25,11 +25,12 @@
 //                             keeps each branch's newest run, runs being served, the newest --keep saved runs,
 //                             and saved runs a release run uses or the next release may need;
 //                             --gone also takes saved runs whose commits git has dropped
-//   node cli.ts master   find|link|add|remove|list|render|validate|refresh   the master checklist for the whole app
+//   node cli.ts master   find|link|add|remove|list|render|validate|refresh|promote   the master checklist for the whole app
 //                             find [--master <path>]; link [<path>] [--checkout]; remove <id>; list; validate
 //                             add --area <heading> --id <id> --text <text> [--surface ..] [--risk high|medium|low]
 //                                 [--repo <name>] [--uses a,b] [--paths a,b] [--steps <text>]...
 //                             render [--output <md>]; every subcommand but link and refresh takes --master <path>
+//                             promote <run>                               add the candidates ticked on the page
 //                             refresh <run> [--repo <name>=<dir>]...   record the other repos' commits again
 //   node cli.ts share    <run> [--pr <number>] [--dry-run] [--upload-evidence]
 //

@@ -2,11 +2,24 @@
  * Joining a master checklist: the master items become sections of a run, and
  * the run records which commit of each repo they were run against.
  */
-import { existsSync } from "node:fs";
-import { gitState } from "./git.ts";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
+import { type PageState, slugify } from "./checklist.ts";
+import { gitState, gitStateOrNone, repoName } from "./git.ts";
 import type { MasterStart } from "./history.ts";
-import { type LinkFile, type MasterFile, masterItems, normalizeRemote, readLinks, readMaster, repoNameFor } from "./master.ts";
-import { type MasterRepoState, type Run, type RunItem, type RunSection, sha256File } from "./run.ts";
+import {
+  type LinkFile,
+  type MasterFile,
+  type MasterItem,
+  masterItems,
+  normalizeRemote,
+  readLinks,
+  readMaster,
+  repoNameFor,
+  validateMaster,
+  writeMaster,
+} from "./master.ts";
+import { allRunItems, type MasterRepoState, type Run, type RunItem, type RunSection, sha256File } from "./run.ts";
 
 /** One section per master area, headed "Master: <area>"; every item has origin "master" and no status. */
 export function masterSections(m: MasterFile): RunSection[] {
@@ -103,4 +116,69 @@ export function addMaster(
     start: { path: masterPath, sha256, repo: own, repos, items: startItems },
     unknown: Object.keys(repos).filter((n) => repos[n].commit === undefined),
   };
+}
+
+/**
+ * Appends the run's ticked candidates to the master file, once each, and
+ * records them in run.json's `promoted`. `root` is the run's repo. Never
+ * creates the master file.
+ */
+export function promote(
+  dir: string,
+  run: Run,
+  state: PageState,
+  masterPath: string,
+  root: string,
+  pr?: number,
+): { added: string[] } {
+  // From disk: an earlier Done may have promoted since `run` was loaded.
+  const file = join(dir, "run.json");
+  const raw = JSON.parse(readFileSync(file, "utf8")) as Run;
+  const done = new Set(raw.promoted ?? []);
+  const ticked = allRunItems(run).filter((i) => i.master_candidate && state[`promote:${i.id}`]?.done && !done.has(i.id));
+  if (!ticked.length) return { added: [] };
+  if (!existsSync(masterPath)) {
+    console.error(`Nothing added: there is no master file at ${masterPath}. \`master init\` makes one.`);
+    return { added: [] };
+  }
+
+  const m = readMaster(masterPath);
+  const repo = run.master?.repo ?? repoNameFor(m, root);
+  const taken = new Set(masterItems(m).map((x) => x.item.id));
+  const added = { on: new Date().toISOString().slice(0, 10), from: basename(resolve(dir)), ...(pr ? { pr } : {}) };
+  const ids = ticked.map((it) => {
+    let id = it.id;
+    if (taken.has(id)) {
+      const suffixed = `${it.id}-${slugify(run.branch)}`;
+      id = suffixed;
+      for (let n = 2; taken.has(id); n++) id = `${suffixed}-${n}`;
+    }
+    taken.add(id);
+    const item: MasterItem = { id, text: it.text, added };
+    if (it.steps) item.steps = it.steps;
+    if (it.surface) item.surface = it.surface;
+    if (it.risk) item.risk = it.risk;
+    if (repo) item.repo = repo;
+    if (it.uses) item.uses = it.uses;
+    if (it.paths) item.paths = it.paths;
+    const heading = it.master_candidate!.area;
+    const area = m.areas.find((a) => a.heading === heading);
+    if (area) area.items.push(item);
+    else m.areas.push({ heading, items: [item] });
+    return id;
+  });
+  const problems = validateMaster(m);
+  if (problems.length) throw new Error(`nothing added to ${masterPath}:\n- ${problems.join("\n- ")}`);
+  writeMaster(masterPath, m);
+
+  const promoted = [...done, ...ticked.map((i) => i.id)];
+  writeFileSync(file, `${JSON.stringify({ ...raw, promoted }, null, 2)}\n`);
+  run.promoted = promoted;
+
+  const home = gitStateOrNone(dirname(masterPath)).root;
+  console.log(
+    `Added ${ids.length} check${ids.length === 1 ? "" : "s"} to ${masterPath}: ${ids.join(", ")}. ` +
+      `The master checklist changed in ${repoName(home)}; commit it there.`,
+  );
+  return { added: ids };
 }

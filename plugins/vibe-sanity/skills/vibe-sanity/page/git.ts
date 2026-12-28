@@ -1,6 +1,7 @@
 /** The few git facts a run records. Every call tolerates a folder that is not a repo. */
 import { spawnSync } from "node:child_process";
-import { basename } from "node:path";
+import { realpathSync } from "node:fs";
+import { basename, isAbsolute, relative, resolve } from "node:path";
 
 function git(cwd: string, ...args: string[]): string | null {
   const r = spawnSync("git", args, { cwd, encoding: "utf8" });
@@ -23,6 +24,22 @@ export function gitState(cwd: string): GitState {
   const branch = git(root, "rev-parse", "--abbrev-ref", "HEAD") ?? "HEAD";
   const status = git(root, "status", "--porcelain", "--untracked-files=normal") ?? "";
   return { root, branch: branch === "HEAD" ? "detached" : branch, commit, dirty: status.length > 0 };
+}
+
+/** Whether the tree has uncommitted changes other than to `file`. An error counts as changed. */
+export function dirtyBeside(root: string, file: string): boolean {
+  let full = resolve(file);
+  try {
+    full = realpathSync(full);
+  } catch {
+    // Deleted: its path as recorded.
+  }
+  const rel = relative(root, full);
+  const outside = rel === ".." || rel.startsWith("../") || isAbsolute(rel);
+  // Every untracked file listed: a folder holding only `file` must not count.
+  const except = outside ? [] : ["--", ".", `:(exclude,literal)${rel}`];
+  const out = git(root, "status", "--porcelain", "--untracked-files=all", ...except);
+  return out === null || out.length > 0;
 }
 
 /** Like gitState, but for a folder that may sit outside a repo: commit "0000000" then. */

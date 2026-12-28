@@ -4,7 +4,7 @@
  * unchanged commits. The start in the history store is trusted over run.json.
  */
 import { basename } from "node:path";
-import { gitState, type GitState, gitStateOrNone, isAncestor } from "./git.ts";
+import { dirtyBeside, gitState, type GitState, gitStateOrNone, isAncestor } from "./git.ts";
 import { type HistoryStore, type MasterStart, storeFor } from "./history.ts";
 import { allRunItems, commitMark, type MasterRepoState, type Run, type RunItem } from "./run.ts";
 
@@ -26,7 +26,8 @@ function head(dir: string): GitState | undefined {
 /**
  * Why one repo holds an item back, or null. The run's own repo moves in fix
  * rounds, so there the item's newest evidence must be clean and on HEAD (the
- * tree itself when it has none). Any other repo must be as recorded: known,
+ * tree itself when it has none, apart from the master file, which promotion
+ * rewrites). Any other repo must be as recorded: known,
  * clean, and still on that commit.
  */
 function blockReason(run: Run, item: RunItem, name: string, root: string): { why: string; fix: string } | null {
@@ -40,7 +41,7 @@ function blockReason(run: Run, item: RunItem, name: string, root: string): { why
     const g = head(root);
     if (!g) return unknown;
     const newest = item.evidence.at(-1);
-    const mark = newest ? commitMark({ ...item, evidence: [newest] }, g.commit) : { olderCommit: undefined, dirty: g.dirty };
+    const mark = newest ? commitMark({ ...item, evidence: [newest] }, g.commit) : { olderCommit: undefined, dirty: g.dirty && dirtyBeside(g.root, run.master!.path) };
     if (mark.dirty) return { why: "had uncommitted changes", fix: `${dirtyFix} run the item again` };
     if (mark.olderCommit) return { why: `moved from ${mark.olderCommit} to ${short(g.commit)}`, fix: "run the item again" };
     return null;

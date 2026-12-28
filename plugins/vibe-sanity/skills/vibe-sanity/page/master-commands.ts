@@ -1,8 +1,8 @@
 /** `cli.ts master ...`: the commands that read and change the master checklist file. */
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { type Args, readRaw, repoFlags, runDir, writeRaw } from "./commands.ts";
-import { parsePageState } from "./checklist.ts";
+import { type PageState, parsePageState } from "./checklist.ts";
 import { gitStateOrNone, originUrl } from "./git.ts";
 import {
   findMaster,
@@ -17,7 +17,7 @@ import {
 } from "./master.ts";
 import type { MasterFile, MasterItem, MasterRepo } from "./master.ts";
 import { itemRepos } from "./master-check.ts";
-import { repoStates } from "./master-run.ts";
+import { promote, repoStates } from "./master-run.ts";
 import { storeFor } from "./history.ts";
 import { allRunItems, type MasterRepoState, pageStateForRun, type Run, validateRun } from "./run.ts";
 
@@ -188,6 +188,38 @@ function cmdRefresh(args: Args): number {
   return 0;
 }
 
+/** Writes the run's ticked candidates to the master file, as Done on the page does. */
+function cmdPromote(args: Args): number {
+  const target = args.positional[1];
+  if (!target) {
+    console.error("master promote needs <run>");
+    return 2;
+  }
+  const dir = runDir(target);
+  const run = readRaw(dir);
+  const problems = validateRun(run, { dir });
+  if (problems.length) throw new Error(`run.json is not valid:\n- ${problems.join("\n- ")}`);
+  const flag = str(args, "master");
+  const path = flag ? resolve(flag) : run.master?.path ?? run.master_ref?.path;
+  if (!path) {
+    console.error("this run points at no master file; pass --master <path>");
+    return 1;
+  }
+  let state: PageState = {};
+  try {
+    state = parsePageState(JSON.parse(readFileSync(join(dir, "page-state.json"), "utf8"))) ?? {};
+  } catch {
+    // Never opened: nothing is ticked.
+  }
+  if (!existsSync(path)) {
+    console.error(`Nothing added: there is no master file at ${path}. \`master init\` makes one.`);
+    return 1;
+  }
+  const { added } = promote(dir, run, state, path, gitStateOrNone(dir).root);
+  if (!added.length) console.log("Nothing to promote: no candidate is ticked that is not already added.");
+  return 0;
+}
+
 export async function cmdMaster(args: Args, agent: string): Promise<number> {
   void agent;
   const sub = args.positional[0];
@@ -196,6 +228,7 @@ export async function cmdMaster(args: Args, agent: string): Promise<number> {
     case "find": return cmdFind(root, args);
     case "link": return cmdLink(root, args);
     case "refresh": return cmdRefresh(args);
+    case "promote": return cmdPromote(args);
     case "add": case "remove": case "list": case "render": case "validate": {
       const path = findMaster(root, { flag: str(args, "master") });
       if (!path) {

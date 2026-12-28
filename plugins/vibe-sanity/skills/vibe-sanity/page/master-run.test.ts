@@ -1,12 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { storeFor } from "./history.ts";
 import type { MasterFile } from "./master.ts";
-import { masterSections } from "./master-run.ts";
+import { masterSections, promote } from "./master-run.ts";
 
 const CLI = new URL("./cli.ts", import.meta.url).pathname;
 const DATA = mkdtempSync(join(tmpdir(), "vs-data-"));
@@ -150,4 +150,144 @@ test("report holds back a tick on an item whose repo is unknown, and prints no l
   assert.ok(r.out.includes("Master checklist (demo): 0 of 2 passed, 0 failed, 2 need a person."), r.out);
   assert.ok(r.out.includes("Master file `vibe-sanity.master.json` (sha256 `"), r.out);
   assert.ok(!r.out.includes(a), r.out);
+});
+
+const FILE = "vibe-sanity.master.json";
+const masterIn = (dir: string): MasterFile => JSON.parse(readFileSync(join(dir, FILE), "utf8"));
+const candidate = (id: string, area: string) => ({
+  id,
+  text: `${id} works`,
+  steps: ["Open it"],
+  surface: "cli",
+  risk: "high",
+  paths: ["src"],
+  origin: "review",
+  status: "needs_human",
+  note: "look",
+  evidence: [],
+  master_candidate: { area, reason: "major" },
+});
+
+/** A run in `a` with these candidates, all ticked for promotion unless `ticks` says otherwise. */
+function promoRun(a: string, items: object[], ticks?: Record<string, { done: boolean }>, ...init: string[]) {
+  const r = cli(a, "init", ...init);
+  assert.equal(r.code, 0, r.err);
+  const dir = r.out.trim();
+  const run = runIn(dir);
+  run.sections.push({ heading: "This change", items });
+  writeFileSync(join(dir, "run.json"), JSON.stringify(run));
+  const state = ticks ?? Object.fromEntries(items.map((i) => [`promote:${(i as { id: string }).id}`, { done: true }]));
+  writeFileSync(join(dir, "page-state.json"), JSON.stringify(state));
+  return dir;
+}
+
+test("ticked candidates are appended under their area", () => {
+  const { a } = setup();
+  const dir = promoRun(a, [candidate("export", "Reports"), candidate("logout", "Sign in"), candidate("nope", "Sign in")], {
+    "promote:export": { done: true },
+    "promote:logout": { done: true },
+  });
+  const r = cli(a, "master", "promote", dir);
+  assert.equal(r.code, 0, r.err);
+  const path = join(a, FILE);
+  assert.ok(r.out.includes(`Added 2 checks to ${path}: export, logout. The master checklist changed in web; commit it there.`), r.out);
+  const m = masterIn(a);
+  assert.deepEqual(m.areas.map((x) => x.heading), ["Sign in", "Billing", "Reports"]);
+  assert.deepEqual(m.areas[0].items.map((x) => x.id), ["login", "logout"]);
+  assert.deepEqual(m.areas[2].items[0], {
+    id: "export",
+    text: "export works",
+    steps: ["Open it"],
+    surface: "cli",
+    risk: "high",
+    repo: "web",
+    paths: ["src"],
+    added: { on: new Date().toISOString().slice(0, 10), from: basename(dir) },
+  });
+  assert.deepEqual(runIn(dir).promoted, ["export", "logout"]);
+});
+
+test("promote twice adds nothing the second time", () => {
+  const { a } = setup();
+  const dir = promoRun(a, [candidate("export", "Reports")]);
+  assert.equal(cli(a, "master", "promote", dir).code, 0);
+  const first = readFileSync(join(a, FILE), "utf8");
+  const r = cli(a, "master", "promote", dir);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /Nothing to promote/);
+  assert.equal(readFileSync(join(a, FILE), "utf8"), first);
+});
+
+test("an id collision gets the branch suffix", () => {
+  const { a } = setup();
+  git(a, "checkout", "-q", "-b", "Fix/Login_2");
+  for (let n = 0; n < 3; n++) {
+    const dir = promoRun(a, [candidate("login", "Sign in")], undefined);
+    const r = cli(a, "master", "promote", dir);
+    assert.equal(r.code, 0, r.err);
+    rmSync(dir, { recursive: true });
+  }
+  assert.deepEqual(masterIn(a).areas[0].items.map((x) => x.id), ["login", "login-fix-login-2", "login-fix-login-2-2", "login-fix-login-2-3"]);
+});
+
+test("promote never creates a master file", () => {
+  const { a } = setup();
+  const dir = promoRun(a, [candidate("export", "Reports")]);
+  rmSync(join(a, FILE));
+  const r = cli(a, "master", "promote", dir);
+  assert.equal(r.code, 1);
+  assert.match(r.err, /Nothing added: there is no master file at /);
+  // The same from the function Done calls.
+  const state = { "promote:export": { done: true } };
+  assert.deepEqual(promote(dir, runIn(dir), state, join(a, FILE), a), { added: [] });
+  assert.equal(existsSync(join(a, FILE)), false);
+  assert.equal(runIn(dir).promoted, undefined);
+});
+
+test("after a promotion dirties only the master file, a tick on an own-repo master item is not held back", () => {
+  const { a, b } = setup();
+  const dir = promoRun(a, [candidate("export", "Reports")], undefined, "--master", "--repo", `api=${b}`);
+  assert.equal(cli(a, "master", "promote", dir).code, 0);
+  assert.match(git(a, "status", "--porcelain"), /vibe-sanity\.master\.json/);
+  writeFileSync(join(dir, "page-state.json"), JSON.stringify({ login: { done: true } }));
+  const r = cli(a, "report", dir);
+  assert.equal(r.code, 0, r.err);
+  assert.ok(!r.out.includes("had uncommitted changes"), r.out);
+  assert.ok(r.out.includes("Master checklist (demo): 1 of 2 passed"), r.out);
+  // Any other change still holds it back.
+  writeFileSync(join(a, "other.txt"), "x");
+  const held = cli(a, "report", dir);
+  assert.ok(held.out.includes("web had uncommitted changes"), held.out);
+});
+
+test("Done on the page promotes", async (t) => {
+  const { a } = setup();
+  const dir = promoRun(a, [candidate("x", "Reports")], {});
+  const child = spawn(process.execPath, [CLI, "serve", dir, "--no-open"], {
+    cwd: a,
+    env: { ...process.env, VIBE_SANITY_DATA: DATA, VIBE_SANITY_CONFIG: CONFIG },
+  });
+  t.after(() => void child.kill());
+  let out = "";
+  const exited = new Promise<number | null>((done) => child.on("exit", done));
+  const url = await new Promise<string>((ready, failed) => {
+    const seen = (chunk: Buffer) => {
+      out += chunk;
+      const m = out.match(/http:\/\/127\.0\.0\.1:\d+\/\S*/);
+      if (m) ready(m[0]);
+    };
+    child.stdout.on("data", seen);
+    child.stderr.on("data", seen);
+    child.on("exit", () => failed(new Error(out)));
+  });
+  const origin = new URL(url).origin;
+  const headers = { origin, "content-type": "application/json" };
+  const put = await fetch(new URL("state", url), { method: "PUT", headers, body: JSON.stringify({ "promote:x": { done: true } }) });
+  assert.equal(put.status, 204);
+  assert.equal(masterIn(a).areas.length, 2, "nothing is promoted before Done");
+  await fetch(new URL("finish", url), { method: "POST", headers: { origin } });
+  assert.equal(await exited, 0, out);
+  assert.ok(out.includes(`Added 1 check to ${join(a, FILE)}: x.`), out);
+  assert.equal(masterIn(a).areas[2].items[0].id, "x");
+  assert.deepEqual(runIn(dir).promoted, ["x"]);
 });

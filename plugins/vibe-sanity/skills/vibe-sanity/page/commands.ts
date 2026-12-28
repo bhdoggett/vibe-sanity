@@ -12,7 +12,7 @@ import { commitExists, type GitState, gitState, gitStateOrNone, isAncestor, path
 import { checkCarried } from "./carry.ts";
 import { findMaster } from "./master.ts";
 import { blockedReasons, masterProblems, masterStartMissing } from "./master-check.ts";
-import { addMaster } from "./master-run.ts";
+import { addMaster, promote } from "./master-run.ts";
 import { openPrNumber } from "./prhost.ts";
 import { buildRelease, findSources } from "./release.ts";
 import { type MasterStart, type ReleaseStart, storeFor } from "./history.ts";
@@ -941,7 +941,16 @@ async function serveRun(dir: string, args: Args, agent: string, servingFile: str
       writeFileSync(join(dir, "page-state.json"), JSON.stringify({ ...byId }, null, 2));
       if (finished) writeFileSync(join(dir, "finished"), new Date().toISOString() + "\n");
       writeReport(dir, fresh, byId, { repo });
-      if (finished) saveOrWarn(dir);
+      if (finished) {
+        // After the report: promoting may change a file in this repo.
+        const master = fresh.master?.path ?? fresh.master_ref?.path;
+        try {
+          if (master) promote(dir, fresh, byId, master, g.root, pr);
+        } catch (e) {
+          console.error(`Note: nothing was promoted to the master checklist: ${(e as Error).message}`);
+        }
+        saveOrWarn(dir);
+      }
     },
   });
   if (how === "gone") {
