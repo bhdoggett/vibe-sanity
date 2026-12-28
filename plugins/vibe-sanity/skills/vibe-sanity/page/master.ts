@@ -16,11 +16,12 @@ export interface MasterRepo {
   name: string;
   remote?: string;
 }
-/** `from`: "bootstrap" | "manual" | a run folder name. */
+/** `from`: "bootstrap" | "manual" | a run folder name. `why`: the reason it joined the list. */
 export interface MasterAdded {
   on: string;
   from: string;
   pr?: number;
+  why?: string;
 }
 export interface MasterItem {
   id: string;
@@ -41,6 +42,8 @@ export interface MasterArea {
 export interface MasterFile {
   schema_version: 1;
   app: string;
+  /** The team's own words at the top of the page, one string per paragraph. */
+  intro?: string[];
   repos: MasterRepo[];
   areas: MasterArea[];
   not_covered?: string[];
@@ -66,6 +69,7 @@ export function validateMaster(raw: unknown): string[] {
       if (r.remote !== undefined && !isText(r.remote)) out.push(`repos[${i}]: remote must be a non-empty string`);
     });
   }
+  if (raw.intro !== undefined && !isTextList(raw.intro)) out.push("intro must be a list of non-empty strings");
   if (raw.not_covered !== undefined && !isTextList(raw.not_covered)) out.push("not_covered must be a list of non-empty strings");
   if (!Array.isArray(raw.areas)) {
     out.push("areas must be a list");
@@ -100,6 +104,7 @@ export function validateMaster(raw: unknown): string[] {
       const ad = it.added;
       if (!isObj(ad) || !isText(ad.on) || !isText(ad.from)) p("added must be { on, from }");
       else if (ad.pr !== undefined && !(Number.isInteger(ad.pr) && (ad.pr as number) > 0)) p("added.pr must be a positive integer");
+      else if (ad.why !== undefined && !isText(ad.why)) p("added.why must be text");
     });
   });
   return out;
@@ -125,13 +130,13 @@ function ordered(o: Record<string, unknown>, keys: string[]): Record<string, unk
 
 export function writeMaster(path: string, m: MasterFile): void {
   const doc = {
-    ...ordered(m as unknown as Record<string, unknown>, ["schema_version", "app"]),
+    ...ordered(m as unknown as Record<string, unknown>, ["schema_version", "app", "intro"]),
     repos: m.repos.map((r) => ordered({ ...r }, ["name", "remote"])),
     areas: m.areas.map((a) => ({
       ...ordered({ ...a }, ["heading", "note"]),
       items: a.items.map((it) => ({
         ...ordered({ ...it }, ["id", "text", "steps", "surface", "risk", "repo", "uses", "paths"]),
-        added: ordered({ ...it.added }, ["on", "from", "pr"]),
+        added: ordered({ ...it.added }, ["on", "from", "pr", "why"]),
       })),
     })),
     ...ordered(m as unknown as Record<string, unknown>, ["not_covered"]),

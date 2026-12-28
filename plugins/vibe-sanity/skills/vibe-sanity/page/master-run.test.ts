@@ -209,7 +209,7 @@ test("ticked candidates are appended under their area", () => {
     risk: "high",
     repo: "web",
     paths: ["src"],
-    added: { on: new Date().toISOString().slice(0, 10), from: basename(dir) },
+    added: { on: new Date().toISOString().slice(0, 10), from: basename(dir), why: "major" },
   });
   assert.deepEqual(runIn(dir).promoted, ["export", "logout"]);
 });

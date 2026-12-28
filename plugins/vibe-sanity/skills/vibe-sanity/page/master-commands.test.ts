@@ -131,6 +131,77 @@ test("master render prints areas as headings and items as bullets with steps", (
   assert.match(cli(dir, "master", "render").out, /^## Core$/m);
 });
 
+test("master render --html writes a page that says it is the master checklist, and when it was last updated", () => {
+  const dir = withMaster();
+  const page = join(dir, "master.html");
+  const git = (...a: string[]) => spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...a], { cwd: dir, encoding: "utf8" });
+  // Never committed: the newest item's date, and that it has edits not committed.
+  let r = cli(dir, "master", "render", "--html", "--output", page, "--no-open");
+  assert.equal(r.code, 0, r.err);
+  let html = readFileSync(page, "utf8");
+  assert.match(html, /<p class="badge">Master sanity checklist<\/p>/);
+  assert.match(html, /<h1>demo<\/h1>/);
+  assert.match(html, /Last updated 2026-01-01, with edits not committed/);
+  assert.match(html, /1 check in 1 area/);
+  assert.match(html, /vibe-sanity\.master\.json/);
+  assert.doesNotMatch(html, new RegExp(dir));
+  // Committed: the commit's date.
+  git("add", "vibe-sanity.master.json");
+  git("commit", "-q", "-m", "master", "--date", "2026-03-04T10:00:00Z");
+  spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--amend", "--no-edit"], {
+    cwd: dir,
+    env: { ...process.env, GIT_COMMITTER_DATE: "2026-03-04T10:00:00Z" },
+  });
+  r = cli(dir, "master", "render", "--html", "--output", page, "--no-open");
+  html = readFileSync(page, "utf8");
+  assert.match(html, /Last updated 2026-03-04</);
+  assert.doesNotMatch(html, /not committed/);
+});
+
+test("the draft review page is badged as a master checklist draft", async () => {
+  const { draftChecklist } = await import("./master-commands.ts");
+  assert.equal(draftChecklist(MASTER, "/x/vibe-sanity.master.draft.json").badge, "Master checklist draft");
+});
+
+test("each item on the master page says when it was added, from where, and why", async () => {
+  const { masterChecklist } = await import("./master-commands.ts");
+  const m: MasterFile = structuredClone(MASTER);
+  m.areas[0].items.push(
+    { id: "pay", text: "Pay works", added: { on: "2026-02-02", from: "web-gift-cards-abc1234", pr: 42, why: "Gift cards are a core way to pay" } },
+    { id: "hand", text: "By hand", added: { on: "2026-02-03", from: "manual" } },
+  );
+  const items = masterChecklist(m, { file: "vibe-sanity.master.json", repo: "web" }).sections[0].items;
+  assert.equal(items[0].provenance, "In the first list, 2026-01-01");
+  assert.equal(items[1].provenance, "Added 2026-02-02 from PR #42. Why: Gift cards are a core way to pay");
+  assert.equal(items[2].provenance, "Added by hand, 2026-02-03");
+});
+
+test("master add --why keeps the reason", () => {
+  const dir = withMaster();
+  const r = cli(dir, "master", "add", "--area", "Core", "--id", "x", "--text", "X works", "--why", "It broke in prod");
+  assert.equal(r.code, 0, r.err);
+  const item = JSON.parse(readFileSync(join(dir, "vibe-sanity.master.json"), "utf8")).areas[0].items[1];
+  assert.equal(item.added.why, "It broke in prod");
+});
+
+test("on the master page each step can be marked as followed, as on a run's page", async () => {
+  const { masterChecklist } = await import("./master-commands.ts");
+  const { renderHtml } = await import("./checklist.ts");
+  const m: MasterFile = structuredClone(MASTER);
+  m.areas[0].items[0].steps = ["Open the site", "Sign in"];
+  const html = renderHtml(masterChecklist(m, { file: "f.json" }));
+  assert.match(html, /<button type="button" class="step" aria-pressed="false" aria-label="Step 2 followed">2<\/button>/);
+  assert.doesNotMatch(html, /<ol class="plain-steps">/);
+});
+
+test("the team's own intro replaces the default one on the page and in markdown", async () => {
+  const { masterChecklist } = await import("./master-commands.ts");
+  const m: MasterFile = { ...structuredClone(MASTER), intro: ["Run before every Friday deploy.", "Ask **Sam** for test logins."] };
+  assert.deepEqual(masterChecklist(m, { file: "f.json" }).intro, m.intro);
+  assert.match(masterChecklist(MASTER, { file: "f.json" }).intro[0], /standing list/);
+  assert.match(masterMarkdown(m), /^# demo\n\nRun before every Friday deploy\.\n\nAsk \*\*Sam\*\* for test logins\.\n\n## Core/);
+});
+
 const FILE = "vibe-sanity.master.json";
 const DRAFT = "vibe-sanity.master.draft.json";
 const json = (path: string) => JSON.parse(readFileSync(path, "utf8"));

@@ -156,7 +156,8 @@ export function promote(
       for (let n = 2; taken.has(id); n++) id = `${suffixed}-${n}`;
     }
     taken.add(id);
-    const item: MasterItem = { id, text: it.text, added };
+    const why = it.master_candidate!.reason;
+    const item: MasterItem = { id, text: it.text, added: why ? { ...added, why } : added };
     if (it.steps) item.steps = it.steps;
     if (it.surface) item.surface = it.surface;
     if (it.risk) item.risk = it.risk;

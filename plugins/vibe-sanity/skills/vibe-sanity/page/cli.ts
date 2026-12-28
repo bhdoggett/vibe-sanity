@@ -31,8 +31,8 @@
 //                             review <draft> [--port <n>] [--no-open] [--timeout-hours 12]   the person prunes it; Done saves
 //                             find [--master <path>]; link [<path>] [--checkout]; remove <id>; list; validate
 //                             add --area <heading> --id <id> --text <text> [--surface ..] [--risk high|medium|low]
-//                                 [--repo <name>] [--uses a,b] [--paths a,b] [--steps <text>]...
-//                             render [--output <md>]; every subcommand but init, review, link and refresh takes --master <path>
+//                                 [--repo <name>] [--uses a,b] [--paths a,b] [--steps <text>]... [--why <text>]
+//                             render [--output <md>] | render --html [--output <html>] [--no-open]; every subcommand but init, review, link and refresh takes --master <path>
 //                             promote <run>                               add the candidates ticked on the page
 //                             refresh <run> [--repo <name>=<dir>]...   record the other repos' commits again; clear what moved
 //   node cli.ts share    <run> [--pr <number>] [--dry-run] [--upload-evidence]
@@ -81,7 +81,7 @@ import { gitStateOrNone, pageContext } from "./git.ts";
 import { openPrNumber } from "./prhost.ts";
 import { openInBrowser, restartCommand, servePage } from "./server.ts";
 
-const VALUED = ["results", "port", "agent", "output", "timeout-hours", "title", "repo", "note", "item", "kind", "summary", "path", "text", "origin", "pr", "id", "section", "surface", "since", "days", "keep", "app", "area", "uses", "paths", "steps", "risk"];
+const VALUED = ["results", "port", "agent", "output", "timeout-hours", "title", "repo", "note", "item", "kind", "summary", "path", "text", "origin", "pr", "id", "section", "surface", "since", "days", "keep", "app", "area", "uses", "paths", "steps", "risk", "why"];
 const OPTIONAL = ["master"];
 
 const [command, ...rest] = process.argv.slice(2);

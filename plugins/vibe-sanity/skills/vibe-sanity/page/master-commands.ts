@@ -1,9 +1,10 @@
 /** `cli.ts master ...`: the commands that read and change the master checklist file. */
 import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { basename, join, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { type Args, readRaw, repoFlags, runDir, writeRaw } from "./commands.ts";
-import { type Checklist, type PageState, parsePageState } from "./checklist.ts";
-import { gitStateOrNone, originUrl, repoName } from "./git.ts";
+import { type Checklist, type PageState, parsePageState, renderHtml } from "./checklist.ts";
+import { openInBrowser } from "./server.ts";
+import { fileUpdated, gitStateOrNone, originUrl, repoName } from "./git.ts";
 import {
   findMaster,
   MASTER_FILE,
@@ -31,6 +32,7 @@ const list = (s: string): string[] => s.split(",").map((x) => x.trim()).filter((
 /** The master file as markdown: areas as headings, items as bullets, steps numbered under them. */
 export function masterMarkdown(m: MasterFile): string {
   const out: string[] = [`# ${m.app}`, ""];
+  for (const p of m.intro ?? []) out.push(p, "");
   for (const a of m.areas) {
     out.push(`## ${a.heading}`, "");
     if (a.note) out.push(a.note, "");
@@ -86,7 +88,8 @@ function cmdAddItem(m: MasterFile, args: Args): MasterFile {
   const text = str(args, "text");
   if (!area || !id || !text) throw new Error("master add needs --area, --id and --text");
   if (masterItems(m).some((x) => x.item.id === id)) throw new Error(`the id "${id}" is already used`);
-  const item: MasterItem = { id, text, added: { on: today(), from: "manual" } };
+  const why = str(args, "why");
+  const item: MasterItem = { id, text, added: { on: today(), from: "manual", ...(why ? { why } : {}) } };
   const steps = args.all.steps;
   if (steps?.length) item.steps = steps;
   const surface = str(args, "surface");
@@ -289,10 +292,68 @@ function cmdMasterInit(root: string, args: Args): number {
   return 0;
 }
 
+/** One line on when an item joined the list, from where, and why. */
+export function provenance(added: MasterItem["added"]): string {
+  const where =
+    added.from === "bootstrap"
+      ? `In the first list, ${added.on}`
+      : added.from === "manual"
+      ? `Added by hand, ${added.on}`
+      : `Added ${added.on} from ${added.pr ? `PR #${added.pr}` : `the run ${added.from}`}`;
+  return added.why ? `${where}. Why: ${added.why}` : where;
+}
+
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+/**
+ * The master checklist as a page of its own: badged as the master list, with
+ * where it lives, when it last changed, and each item's history.
+ */
+export function masterChecklist(m: MasterFile, where: { file: string; repo?: string; updated?: string }): Checklist {
+  const count = masterItems(m).length;
+  return {
+    title: m.app,
+    badge: "Master sanity checklist",
+    meta: [
+      ...(where.repo ? [where.repo] : []),
+      where.file,
+      ...(where.updated ? [where.updated] : []),
+      `${plural(count, "check")} in ${plural(m.areas.length, "area")}`,
+    ],
+    // The team's own words when the file has them; otherwise what the list is for.
+    intro: m.intro?.length
+      ? m.intro
+      : [
+        "The app's standing list: what must always work before a production deploy. It is not tied to one PR.",
+        "To check it for real, start a run with `init --master`: these items join that run and each needs fresh proof.",
+        "Write your own text here with an `intro` list in the master file.",
+      ],
+    sections: m.areas.map((a) => ({
+      heading: a.heading,
+      notes: a.note ? [a.note] : [],
+      items: a.items.map((it) => ({ id: it.id, text: it.text, steps: it.steps, children: [], provenance: provenance(it.added) })),
+    })),
+    notCovered: m.not_covered?.length ? m.not_covered : undefined,
+    notCoveredLabel: "Not covered (left out on purpose)",
+    repo: where.repo,
+  };
+}
+
+/** "Last updated <date>", from git when the file is committed, else from its newest item. */
+function lastUpdated(path: string, m: MasterFile): string {
+  const root = gitStateOrNone(dirname(path)).root;
+  const git = root ? fileUpdated(root, path) : { date: null, edited: true };
+  const newest = masterItems(m).map((x) => x.item.added.on).sort().at(-1);
+  const date = git.date ?? newest;
+  if (!date) return git.edited ? "Not committed yet" : "";
+  return `Last updated ${date}${git.edited ? ", with edits not committed" : ""}`;
+}
+
 /** The draft as a page: one section per area. */
-function draftChecklist(m: MasterFile, draft: string): Checklist {
+export function draftChecklist(m: MasterFile, draft: string): Checklist {
   return {
     title: `Master checklist draft: ${m.app}`,
+    badge: "Master checklist draft",
     intro: [
       "Every check starts ticked. Untick the ones to drop, then press the Send button: the ticked checks are saved as the master checklist.",
       "Problem and Skip also untick a check, so it is dropped. Use Note to say what to reword and leave it ticked.",
@@ -409,6 +470,17 @@ export async function cmdMaster(args: Args, agent: string): Promise<number> {
           for (const { area, item } of masterItems(readMaster(path))) console.log(`${area} · ${item.id} · ${item.text}`);
           return 0;
         case "render": {
+          if (args.flags.html) {
+            const m = readMaster(path);
+            const home = gitStateOrNone(dirname(path)).root;
+            const file = home ? relative(home, path) : basename(path);
+            const list = masterChecklist(m, { file, repo: home ? repoName(home) : undefined, updated: lastUpdated(path, m) });
+            const out = resolve(str(args, "output") ?? join(dirname(path), "vibe-sanity.master.html"));
+            writeFileSync(out, renderHtml(list, { agent }));
+            console.log(`Wrote ${out}`);
+            if (!args.flags["no-open"]) openInBrowser(out);
+            return 0;
+          }
           const md = masterMarkdown(readMaster(path));
           const output = str(args, "output");
           if (output) {

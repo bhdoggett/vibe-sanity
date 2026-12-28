@@ -67,6 +67,8 @@ export interface Item {
    */
   steps?: string[];
   agent?: AgentResult;
+  /** One muted line under the check: when it joined the master checklist, from where, and why. */
+  provenance?: string;
 }
 
 export interface Section {
@@ -105,6 +107,8 @@ export interface Checklist {
   meta?: string[];
   /** The repo's name, added to the browser tab's title. */
   repo?: string;
+  /** A label above the title that says what kind of list this is, such as "Master sanity checklist". */
+  badge?: string;
 }
 
 const BULLET = /^(\s*)[-*]\s+(?:\[[ xX]\]\s+)?(.*)$/;
@@ -465,6 +469,7 @@ function renderItems(items: Item[], prefix: string, ctx: RenderContext, depth = 
       <button type="button" class="note-toggle" data-key="n" aria-keyshortcuts="n" title="Add a note">Note</button>
     </div>
   </div>
+  ${item.provenance ? `<p class="provenance">${inline(item.provenance)}</p>` : ""}
   ${a ? renderAgent(a, ctx) : ""}
   ${
     item.steps?.length && ctx.plainSteps
@@ -576,6 +581,7 @@ ${served ? `<div class="banner banner-stopped" id="server-stopped" role="alert" 
 }</div>
 <div class="banner banner-expiring" id="server-expiring" role="status" hidden></div>` : ""}
   <div class="head">
+    ${list.badge ? `<p class="badge">${escapeHtml(list.badge)}</p>` : ""}
     ${list.meta?.length ? `<p class="meta">${list.meta.map(escapeHtml).join('<span aria-hidden="true"> / </span>')}</p>` : ""}
     <div class="title-row">
       <h1>${inline(list.title)}</h1>

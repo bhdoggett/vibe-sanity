@@ -49,6 +49,14 @@ test("validateMaster accepts the spec example", () => {
   assert.deepEqual(validateMaster(EXAMPLE), []);
 });
 
+test("intro is an optional list of paragraphs, kept after app when written", () => {
+  assert.deepEqual(validateMaster({ ...EXAMPLE, intro: ["Our words."] }), []);
+  assert.deepEqual(validateMaster({ ...EXAMPLE, intro: "one string" }), ["intro must be a list of non-empty strings"]);
+  const path = join(mkdtempSync(join(tmpdir(), "vs-intro-")), "m.json");
+  writeMaster(path, { ...structuredClone(EXAMPLE), intro: ["Our words."] } as MasterFile);
+  assert.deepEqual(Object.keys(JSON.parse(readFileSync(path, "utf8"))).slice(0, 3), ["schema_version", "app", "intro"]);
+});
+
 test("validateMaster lists every problem", () => {
   const bad = {
     ...EXAMPLE,

@@ -134,7 +134,9 @@ One curated list of checks for all of an app's major functions, run before
 major deploys whether or not anything near them changed. It is a JSON file,
 `vibe-sanity.master.json`, at the root of the app's main repo (or any path,
 with `--master <path>`). Only checks a person ticked get in, unless someone
-adds one with `master add` or edits the file. Results never go in it.
+adds one with `master add` or edits the file. Results never go in it. Its optional
+`intro`, a list of paragraphs, is the team's own text at the top of
+`master render --html`'s page: how and when they run it, who to ask.
 
 `$CLI init --master` adds its checks to the run, to be run fresh: they are
 never carried over, and there is no cap on them. It refuses if a run already
@@ -166,8 +168,10 @@ that. For an app in several repos:
 **Promotion** is how the list grows. The reviewer flags checks that cover a
 major function, and the page lists them under "Promote to master checklist",
 unticked. On Done (or `$CLI master promote <run>`) the ticked ones are added
-to the master file. Tell the person the file changed and should be committed;
-evidence taken while it is uncommitted is marked as such. Committing it, alone
+to the master file, each with when it was added, the run and PR it came from,
+and the reviewer's reason as `added.why`. Tell the person the file changed and
+should be committed. An uncommitted master file alone doesn't count as
+uncommitted work. Committing it, alone
 in its commit, doesn't unsettle the run's master checks: serve, report and
 share still work after it. A commit that changes anything else with it does.
 
@@ -244,6 +248,7 @@ $CLI master add --area <heading> --id <id> --text <text> [--repo <name>] ...
 $CLI master remove <id>
 $CLI master list
 $CLI master render [--output <md>]                    the list as markdown
+$CLI master render --html [--output <html>] [--no-open]   the list as a page: badged, last updated, each item's history
 $CLI master validate
 $CLI master promote <run>                             add the ticked candidates
 $CLI master refresh <run> [--repo <name>=<dir>]...    record the other repos' commits again; clear what moved
