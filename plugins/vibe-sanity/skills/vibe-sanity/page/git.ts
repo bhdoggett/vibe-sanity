@@ -26,8 +26,8 @@ export function gitState(cwd: string): GitState {
   return { root, branch: branch === "HEAD" ? "detached" : branch, commit, dirty: status.length > 0 };
 }
 
-/** Whether the tree has uncommitted changes other than to `file`. An error counts as changed. */
-export function dirtyBeside(root: string, file: string): boolean {
+/** `file`'s path inside the repo at `root`, or null when it is outside it. */
+function repoRelative(root: string, file: string): string | null {
   let full = resolve(file);
   try {
     full = realpathSync(full);
@@ -35,11 +35,29 @@ export function dirtyBeside(root: string, file: string): boolean {
     // Deleted: its path as recorded.
   }
   const rel = relative(root, full);
-  const outside = rel === ".." || rel.startsWith("../") || isAbsolute(rel);
+  return rel === "" || rel === ".." || rel.startsWith("../") || isAbsolute(rel) ? null : rel;
+}
+
+/** Whether the tree has uncommitted changes other than to `file`. An error counts as changed. */
+export function dirtyBeside(root: string, file: string): boolean {
+  const rel = repoRelative(root, file);
   // Every untracked file listed: a folder holding only `file` must not count.
-  const except = outside ? [] : ["--", ".", `:(exclude,literal)${rel}`];
+  const except = rel === null ? [] : ["--", ".", `:(exclude,literal)${rel}`];
   const out = git(root, "status", "--porcelain", "--untracked-files=all", ...except);
   return out === null || out.length > 0;
+}
+
+/**
+ * Whether `from` is `head`, or sits behind it with nothing but `file` changed
+ * between them (committing the master file after a promotion). False on any doubt.
+ */
+export function sameBeside(root: string, from: string, head: string, file: string): boolean {
+  if (from === head) return true;
+  if (!isAncestor(root, from, head)) return false;
+  const changed = gitLines(root, "diff", "--name-only", "--no-renames", from, head);
+  if (changed === null) return false;
+  const rel = repoRelative(root, file);
+  return changed.every((f) => f === rel);
 }
 
 /** Like gitState, but for a folder that may sit outside a repo: commit "0000000" then. */

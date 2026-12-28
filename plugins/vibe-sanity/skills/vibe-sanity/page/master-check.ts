@@ -4,9 +4,9 @@
  * unchanged commits. The start in the history store is trusted over run.json.
  */
 import { basename } from "node:path";
-import { dirtyBeside, gitState, type GitState, gitStateOrNone, isAncestor } from "./git.ts";
+import { dirtyBeside, gitState, type GitState, gitStateOrNone, isAncestor, sameBeside } from "./git.ts";
 import { type HistoryStore, type MasterStart, storeFor } from "./history.ts";
-import { allRunItems, commitMark, type MasterRepoState, type Run, type RunItem } from "./run.ts";
+import { allRunItems, type MasterRepoState, type Run, type RunItem } from "./run.ts";
 
 const short = (sha: string) => sha.slice(0, 7);
 
@@ -25,10 +25,11 @@ function head(dir: string): GitState | undefined {
 
 /**
  * Why one repo holds an item back, or null. The run's own repo moves in fix
- * rounds, so there the item's newest evidence must be clean and on HEAD (the
- * tree itself when it has none, apart from the master file, which promotion
- * rewrites). Any other repo must be as recorded: known,
- * clean, and still on that commit.
+ * rounds, so there the item's newest evidence must be clean and on HEAD, and
+ * the tree clean now. The master file is the one exception: promotion rewrites
+ * it, so its uncommitted changes, and a commit changing only it, don't count.
+ * Any other repo must be as recorded: known, clean, and still on that commit,
+ * with no uncommitted changes since.
  */
 function blockReason(run: Run, item: RunItem, name: string, root: string): { why: string; fix: string } | null {
   const refresh = "`master refresh <run>`";
@@ -40,10 +41,14 @@ function blockReason(run: Run, item: RunItem, name: string, root: string): { why
   if (name === run.master!.repo) {
     const g = head(root);
     if (!g) return unknown;
+    const file = run.master!.path;
     const newest = item.evidence.at(-1);
-    const mark = newest ? commitMark({ ...item, evidence: [newest] }, g.commit) : { olderCommit: undefined, dirty: g.dirty && dirtyBeside(g.root, run.master!.path) };
-    if (mark.dirty) return { why: "had uncommitted changes", fix: `${dirtyFix} run the item again` };
-    if (mark.olderCommit) return { why: `moved from ${mark.olderCommit} to ${short(g.commit)}`, fix: "run the item again" };
+    if (newest?.dirty || (g.dirty && dirtyBeside(g.root, file))) {
+      return { why: "had uncommitted changes", fix: `${dirtyFix} run the item again` };
+    }
+    if (newest && !sameBeside(g.root, newest.commit, g.commit, file)) {
+      return { why: `moved from ${short(newest.commit)} to ${short(g.commit)}`, fix: "run the item again" };
+    }
     return null;
   }
   const state: MasterRepoState = run.master!.repos[name] ?? {};
@@ -54,7 +59,20 @@ function blockReason(run: Run, item: RunItem, name: string, root: string): { why
   if (now.commit !== state.commit) {
     return { why: `moved from ${short(state.commit)} to ${short(now.commit)}`, fix: `${refresh}, then run the item again` };
   }
+  if (now.dirty) return { why: "has uncommitted changes", fix: `${dirtyFix} ${refresh} and run the item again` };
   return null;
+}
+
+/**
+ * Whether a master item's newest evidence is from a commit of the run's own
+ * repo that HEAD has moved on from (beyond the master file alone).
+ */
+export function ownEvidenceMoved(run: Run, item: RunItem, root: string): boolean {
+  if (!run.master || item.origin !== "master") return false;
+  const newest = item.evidence.at(-1);
+  if (!newest || !itemRepos(run, item).includes(run.master.repo)) return false;
+  const g = head(root);
+  return !!g && !sameBeside(g.root, newest.commit, g.commit, run.master.path);
 }
 
 /** The names of the item's repos that keep it from passing; [] when it may pass, or is no master item. */

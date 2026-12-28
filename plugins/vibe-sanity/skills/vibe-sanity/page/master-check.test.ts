@@ -104,7 +104,12 @@ test("a full master run passes validate", () => {
 test("a fix-round commit is accepted once the item is run again on it", () => {
   const t = setup();
   t.pass(...IDS);
-  commit(t.a, "fix");
+  // An empty commit changes no code: the passes stand.
+  commit(t.a, "empty");
+  assert.equal(t.cli("validate", t.dir).code, 0);
+  writeFileSync(join(t.a, "fix.txt"), "fix");
+  git(t.a, "add", "fix.txt");
+  git(t.a, "commit", "-q", "-m", "fix");
   refused(t, /master item home: can't pass: repo web moved from \w{7} to \w{7}; /);
   for (const id of IDS) t.evidence(id);
   const r = t.cli("validate", t.dir);
@@ -319,4 +324,75 @@ test("blockedRepos for an item with no evidence follows the tree now", () => {
   assert.deepEqual(blockedRepos(t.read(), t.item("home"), t.a), []);
   writeFileSync(join(t.a, "x.txt"), "x");
   assert.deepEqual(blockedRepos(t.read(), t.item("home"), t.a), ["web"]);
+});
+
+test("committing the master file after promotion keeps own-repo passes", () => {
+  const t = setup();
+  t.edit((run) => {
+    run.sections.unshift({ heading: "Change", items: [{ id: "export", text: "Export works", origin: "review", evidence: [], master_candidate: { area: "Home", reason: "major" } }] });
+  });
+  t.pass(...IDS);
+  writeFileSync(join(t.dir, "page-state.json"), JSON.stringify({ "promote:export": { done: true } }));
+  const p = t.cli("master", "promote", t.dir);
+  assert.equal(p.code, 0, p.err);
+  assert.match(readFileSync(t.file, "utf8"), /"export"/);
+  // Uncommitted, the master file alone doesn't hold anything back.
+  assert.equal(t.cli("validate", t.dir).code, 0);
+  git(t.a, "add", "vibe-sanity.master.json");
+  git(t.a, "commit", "-q", "-m", "promote");
+  let r = t.cli("validate", t.dir);
+  assert.equal(r.code, 0, r.err);
+  r = t.cli("report", t.dir);
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(blockedRepos(t.read(), t.item("home"), t.a), []);
+
+  // A dirty file beside it still holds them back.
+  writeFileSync(join(t.a, "x.txt"), "x");
+  refused(t, /master item home: can't pass: repo web had uncommitted changes/);
+  // And so does a commit that changes anything else.
+  git(t.a, "add", "x.txt");
+  git(t.a, "commit", "-q", "-m", "code");
+  refused(t, /master item home: can't pass: repo web moved from \w{7} to \w{7}/);
+});
+
+test("a commit touching the master file and code is a move", () => {
+  const t = setup();
+  t.pass("home");
+  writeFileSync(t.file, readFileSync(t.file, "utf8").replace("Home loads", "Home loads fast"));
+  writeFileSync(join(t.a, "x.txt"), "x");
+  git(t.a, "add", ".");
+  git(t.a, "commit", "-q", "-m", "both");
+  refused(t, /master item home: can't pass: repo web moved/);
+});
+
+test("another repo's uncommitted edits after it was recorded block its items", () => {
+  const t = setup();
+  t.pass(...IDS);
+  assert.equal(t.cli("validate", t.dir).code, 0);
+  writeFileSync(join(t.b, "x.txt"), "x");
+  const err = refused(t, /master item invoice: can't pass: repo api has uncommitted changes; commit or stash/);
+  assert.match(err, /master item login: can't pass: repo api has uncommitted changes/);
+  assert.doesNotMatch(err, /master item home/);
+  rmSync(join(t.b, "x.txt"));
+  assert.equal(t.cli("validate", t.dir).code, 0);
+});
+
+test("refresh also clears own-repo items whose evidence is from an older commit", () => {
+  const t = setup();
+  t.pass(...IDS);
+  // Only the master file changed: nothing to clear.
+  writeFileSync(t.file, readFileSync(t.file, "utf8").replace("Home loads", "Home loads fast"));
+  git(t.a, "commit", "-q", "-am", "master");
+  let r = t.cli("master", "refresh", t.dir);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /Nothing to clear/);
+  writeFileSync(join(t.a, "fix.txt"), "fix");
+  git(t.a, "add", "fix.txt");
+  git(t.a, "commit", "-q", "-m", "fix");
+  r = t.cli("master", "refresh", t.dir);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /Cleared, run again: login, home/);
+  assert.deepEqual([t.item("home").status, t.item("home").evidence], [undefined, []]);
+  assert.equal(t.item("invoice").status, "pass");
+  assert.equal(t.cli("validate", t.dir).code, 0);
 });

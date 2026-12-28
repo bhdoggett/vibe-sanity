@@ -16,7 +16,7 @@ import {
   writeMaster,
 } from "./master.ts";
 import type { MasterFile, MasterItem, MasterRepo } from "./master.ts";
-import { itemRepos } from "./master-check.ts";
+import { itemRepos, ownEvidenceMoved } from "./master-check.ts";
 import { promote, repoStates } from "./master-run.ts";
 import { storeFor } from "./history.ts";
 import { servePage, shellWord } from "./server.ts";
@@ -169,7 +169,9 @@ function cmdRefresh(args: Args): number {
   const cleared: string[] = [];
   for (const item of allRunItems(run).filter((i) => i.origin === "master")) {
     const began = start?.items.find((i) => i.id === item.id);
-    if (!itemRepos(run, { ...item, ...(began ? { repo: began.repo, uses: began.uses } : {}) }).some((n) => changed.includes(n))) continue;
+    const recorded = { ...item, ...(began ? { repo: began.repo, uses: began.uses } : {}) };
+    const moved = itemRepos(run, recorded).some((n) => changed.includes(n)) || ownEvidenceMoved({ ...run, master: { ...run.master!, repo: own } }, recorded, root);
+    if (!moved) continue;
     delete item.status;
     delete item.note;
     item.evidence = [];
