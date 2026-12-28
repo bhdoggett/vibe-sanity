@@ -8,7 +8,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, wr
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { keyId, type PageState, parsePageState, parseResults, renderHtml, resolvePath } from "./checklist.ts";
-import { commitExists, type GitState, gitState, gitStateOrNone, isAncestor, pathsDirty, repoName, resolveRef } from "./git.ts";
+import { commitExists, dirtyBeside, type GitState, gitState, gitStateOrNone, isAncestor, pathsDirty, repoName, resolveRef } from "./git.ts";
 import { checkCarried } from "./carry.ts";
 import { findMaster } from "./master.ts";
 import { blockedReasons, masterProblems, masterStartMissing, stampTicks } from "./master-check.ts";
@@ -479,9 +479,17 @@ export function cmdAdd(args: Args): number {
 
 // ---------- evidence ----------
 
+/** Evidence stamped with HEAD; in a master run, the master file alone uncommitted doesn't count as dirty. */
 function evidenceFor(dir: string, fields: Omit<Evidence, "commit" | "dirty">): Evidence {
   const g = gitStateOrNone(dir);
-  return { ...fields, commit: g.commit, ...(g.dirty ? { dirty: true } : {}) };
+  let masterPath: string | undefined;
+  try {
+    masterPath = readRaw(dir).master?.path;
+  } catch {
+    // No readable run: plain dirtiness.
+  }
+  const dirty = g.dirty && (masterPath === undefined || !g.root || dirtyBeside(g.root, masterPath));
+  return { ...fields, commit: g.commit, ...(dirty ? { dirty: true } : {}) };
 }
 
 /** Adds evidence to an item, or prints it when no item is named. Refuses evidence that is itself invalid. */

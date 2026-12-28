@@ -284,7 +284,7 @@ export function validateRun(raw: unknown, opts: ValidateOptions): string[] {
         if (!c || typeof c !== "object" || !isText(c.run) || !isText(c.branch) || typeof c.commit !== "string" || !SHA.test(c.commit) || !okPr) {
           p(at, "carried needs run, branch and the commit as a git sha");
         }
-        if (it.origin === "master") p(at, "a master item is never carried");
+        if (it.origin === "master") p(at, "a master item is never carried; it always runs fresh in this run");
         else if (!release) p(at, "carried is only valid in a release run (one started with `init --since`)");
       }
       if (!Array.isArray(it.evidence)) return p(at, "evidence must be an array ([] when there is none)");

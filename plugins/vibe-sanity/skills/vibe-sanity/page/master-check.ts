@@ -149,7 +149,7 @@ export function masterProblems(dir: string, run: Run, store: HistoryStore, root:
     return start ? ["run: this run was started with a master checklist, but `master` is gone from run.json; put it back"] : [];
   }
   const out = missingIds(run, start).map(
-    (id) => `master item ${id} is missing from the run; master items can't be removed or merged away`,
+    (id) => `master item ${id} is missing from the run; master items can't be removed or merged away; to drop one, use \`master remove\` on the master file`,
   );
   if (start && (run.master.repo !== start.repo || !same(stateKey(run.master.repos), stateKey(start.repos)))) {
     out.push("run: the repos recorded in run.json differ from the run's start; `master refresh <run>` records them again");
@@ -157,7 +157,7 @@ export function masterProblems(dir: string, run: Run, store: HistoryStore, root:
   const base = start?.repos[start.repo]?.commit ?? run.commit;
   for (const item of allRunItems(run).filter((i) => i.origin === "master")) {
     const p = (what: string) => out.push(`master item ${item.id}: ${what}`);
-    if (item.carried) p("a master item is never carried");
+    if (item.carried) p("a master item is never carried; it always runs fresh in this run");
     for (const commit of new Set(item.evidence.map((e) => e.commit))) {
       if (!isAncestor(root, base, commit)) p(`evidence from commit ${short(commit)}, which is not from this run; run the item again`);
     }

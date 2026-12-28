@@ -5,7 +5,7 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { type PageState, slugify } from "./checklist.ts";
-import { gitState, gitStateOrNone, repoName } from "./git.ts";
+import { dirtyBeside, gitState, gitStateOrNone, repoName } from "./git.ts";
 import type { MasterStart } from "./history.ts";
 import {
   type LinkFile,
@@ -39,11 +39,12 @@ export function masterSections(m: MasterFile): RunSection[] {
   }));
 }
 
-function stateOf(dir: string): MasterRepoState {
+/** A checkout's state; the master file itself, uncommitted, doesn't make it dirty. */
+function stateOf(dir: string, masterPath?: string): MasterRepoState {
   if (!existsSync(dir)) return {};
   try {
     const g = gitState(dir);
-    return { dir: g.root, commit: g.commit, dirty: g.dirty };
+    return { dir: g.root, commit: g.commit, dirty: g.dirty && (masterPath === undefined || dirtyBeside(g.root, masterPath)) };
   } catch {
     return {};
   }
@@ -56,10 +57,11 @@ export function repoStates(
   ownName: string,
   given: Record<string, string>,
   links: LinkFile,
+  masterPath?: string,
 ): Record<string, MasterRepoState> {
   const out: Record<string, MasterRepoState> = {};
   for (const r of m.repos) {
-    if (r.name === ownName) out[r.name] = stateOf(ownRoot);
+    if (r.name === ownName) out[r.name] = stateOf(ownRoot, masterPath);
     else if (given[r.name]) out[r.name] = stateOf(given[r.name]);
     else {
       const linked = r.remote ? links.checkouts[normalizeRemote(r.remote)] : undefined;
@@ -84,7 +86,7 @@ export function addMaster(
   const m = readMaster(masterPath);
   const own = repoNameFor(m, root);
   if (own === null) throw new Error(`this repo is not in ${masterPath}'s repos; add it`);
-  const repos = repoStates(m, root, own, given, readLinks(env));
+  const repos = repoStates(m, root, own, given, readLinks(env), masterPath);
   const sha256 = sha256File(masterPath);
 
   const taken = new Set(run.sections.flatMap((s) => s.items.map((i) => i.id)));

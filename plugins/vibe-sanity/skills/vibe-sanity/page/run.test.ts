@@ -505,7 +505,7 @@ test("master fields validate", () => {
   const bad = makeRun([item("m", { origin: "master", master_candidate: { reason: "x" } as any, carried: { run: "r", branch: "b", commit: C1 } })]);
   const p = validateRun(bad, { dir: runDirWith(), files: false });
   assert.ok(p.some((x) => x.startsWith("item m: master_candidate")));
-  assert.ok(p.includes("item m: a master item is never carried"));
+  assert.ok(p.includes("item m: a master item is never carried; it always runs fresh in this run"));
   // A master item is in the master file already: it can't be a candidate.
   const cand = makeRun([item("m", { origin: "master", master_candidate: { area: "A", reason: "x" } })]);
   assert.ok(validateRun(cand, { dir: runDirWith(), files: false }).includes("item m: master_candidate is only for the run's own items; a master item is in the master file already"));

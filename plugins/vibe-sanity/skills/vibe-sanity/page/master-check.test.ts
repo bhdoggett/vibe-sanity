@@ -46,7 +46,7 @@ const MASTER: MasterFile = {
 const IDS = ["login", "invoice", "home"];
 
 /** Two repos and a master run started in the first; `api` is known unless `unknown`. */
-function setup(opts: { unknown?: boolean; master?: MasterFile } = {}) {
+function setup(opts: { unknown?: boolean; master?: MasterFile; uncommitted?: boolean } = {}) {
   const env = {
     ...process.env,
     VIBE_SANITY_DATA: mkdtempSync(join(tmpdir(), "vs-data-")),
@@ -56,8 +56,10 @@ function setup(opts: { unknown?: boolean; master?: MasterFile } = {}) {
   const b = repo("git@example.com:o/api.git");
   const file = join(a, "vibe-sanity.master.json");
   writeFileSync(file, `${JSON.stringify(opts.master ?? MASTER, null, 2)}\n`);
-  git(a, "add", ".");
-  git(a, "commit", "-q", "-m", "master");
+  if (!opts.uncommitted) {
+    git(a, "add", ".");
+    git(a, "commit", "-q", "-m", "master");
+  }
   const cli = (...args: string[]) => {
     const r = spawnSync(process.execPath, [CLI, ...args], { cwd: a, encoding: "utf8", env });
     return { code: r.status, out: r.stdout, err: r.stderr };
@@ -93,6 +95,19 @@ function refused(t: ReturnType<typeof setup>, what: RegExp) {
   return r.err;
 }
 
+test("a master file never committed doesn't block passes in its repo", () => {
+  const t = setup({ uncommitted: true });
+  t.pass(...IDS);
+  assert.ok(t.item("home").evidence.every((e: any) => !e.dirty));
+  const r = t.cli("validate", t.dir);
+  assert.equal(r.code, 0, r.err);
+  // Any other change is still uncommitted work.
+  writeFileSync(join(t.a, "x.txt"), "x\n");
+  t.evidence("home");
+  assert.equal(t.item("home").evidence.at(-1).dirty, true);
+  refused(t, /repo web had uncommitted changes/);
+});
+
 test("a full master run passes validate", () => {
   const t = setup();
   t.pass(...IDS);
@@ -119,7 +134,7 @@ test("a fix-round commit is accepted once the item is run again on it", () => {
 test("a master item deleted from run.json is a problem", () => {
   const t = setup();
   t.edit((run) => { run.sections = run.sections.filter((s: any) => s.heading !== "Master: Billing"); });
-  refused(t, /master item invoice is missing from the run; master items can't be removed or merged away/);
+  refused(t, /master item invoice is missing from the run; master items can't be removed or merged away; to drop one, use `master remove` on the master file/);
   // Editing the run's own id list changes nothing: the store has the start.
   t.edit((run) => { run.master.ids = ["login", "home"]; });
   refused(t, /master item invoice is missing/);
