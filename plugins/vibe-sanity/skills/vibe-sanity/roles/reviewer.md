@@ -38,7 +38,9 @@ it is to be broken times how bad that would be. In rough order:
 
 The **top 5 to 12** become checklist items. Every other candidate goes in
 `not_covered`, one line each, so the gap is stated and not implied. If there
-truly are none, leave it `[]` and the report says so.
+truly are none, leave it `[]` and the report says so. Master items (the
+"Master: ..." sections) sit outside that cap: don't count them, and don't
+drop your own items to make room for them.
 
 ## 3. Write the items
 
@@ -115,6 +117,10 @@ yourself, and don't fix code.
 
 Skip this section if the run has no "Master: ..." sections and you were not
 given a master file.
+
+Master items don't count as written by you: a run holding only master items,
+with nothing of yours in `sections` or `retired`, is not reviewed yet and
+`validate` refuses it.
 
 **Overlap.** Read the master items. When one of your items (or, in a release
 run, an earlier PR's) checks the same thing as a master item, the master item

@@ -34,7 +34,7 @@
 //                                 [--repo <name>] [--uses a,b] [--paths a,b] [--steps <text>]...
 //                             render [--output <md>]; every subcommand but init, review, link and refresh takes --master <path>
 //                             promote <run>                               add the candidates ticked on the page
-//                             refresh <run> [--repo <name>=<dir>]...   record the other repos' commits again
+//                             refresh <run> [--repo <name>=<dir>]...   record the other repos' commits again; clear what moved
 //   node cli.ts share    <run> [--pr <number>] [--dry-run] [--upload-evidence]
 //
 // serve, render, report and share validate the whole run.json first and

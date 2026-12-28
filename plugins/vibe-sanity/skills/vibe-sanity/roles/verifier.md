@@ -100,8 +100,8 @@ calling it a bug, and say which it is in the note.
 **Master items** (in the "Master: ..." sections) run like any other. `set`
 refuses `pass` or `covered` when a repo the item uses is unknown, dirty or
 moved. Report that, with what the message says; don't work around it. After a
-commit in another repo, the implementer runs `master refresh <run>` and sends
-you back.
+commit (in this repo or another), the implementer runs `master refresh <run>`,
+which clears the master items that need running again, and sends you back.
 
 ## 3. Found while verifying
 

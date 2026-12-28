@@ -122,7 +122,8 @@ function untick(dir: string, run: Run, ids: string[]): void {
 
 /**
  * Records the other repos' commits again, and clears the result of every
- * master item using a repo that changed, so it is run again.
+ * master item using a repo that changed, or whose evidence this repo's HEAD
+ * has moved past (beyond the master file alone), so it is run again.
  */
 function cmdRefresh(args: Args): number {
   const target = args.positional[1];

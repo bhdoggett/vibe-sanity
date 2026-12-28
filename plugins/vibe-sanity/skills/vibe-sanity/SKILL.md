@@ -79,11 +79,15 @@ report shows them.
 
 With master checks in the run, a commit also unsettles them:
 
-- **A commit in this repo:** master checks that passed on the older commit no
-  longer count. `$CLI validate <run>` lists them; add their ids to the recheck.
-- **A commit in another repo:** run `$CLI master refresh <run>`. It records
-  the new commit and clears the results of the master checks that use that
-  repo. Send the verifier back with the ids it prints.
+- **A commit in this repo:** master checks that passed, or that the person
+  ticked, on the older commit no longer count. A commit that changes only the
+  master file is the exception: it doesn't unsettle them. `$CLI validate <run>`
+  lists them; add their ids to the recheck.
+- **A commit or uncommitted change in another repo:** commit there, then run
+  `$CLI master refresh <run>`. It records the new commits and clears the
+  results of the master checks that use a changed repo, and of the ones whose
+  evidence this repo's HEAD has moved past. Send the verifier back with the ids
+  it prints.
 
 ## 5. The person (serve)
 
@@ -163,9 +167,9 @@ that. For an app in several repos:
 major function, and the page lists them under "Promote to master checklist",
 unticked. On Done (or `$CLI master promote <run>`) the ticked ones are added
 to the master file. Tell the person the file changed and should be committed;
-evidence taken while it is uncommitted is marked as such. If the run has
-master checks and is in the file's repo, share the report before that commit:
-after it, they need running again.
+evidence taken while it is uncommitted is marked as such. Committing it, alone
+in its commit, doesn't unsettle the run's master checks: serve, report and
+share still work after it. A commit that changes anything else with it does.
 
 ## Release runs
 
@@ -242,7 +246,7 @@ $CLI master list
 $CLI master render [--output <md>]                    the list as markdown
 $CLI master validate
 $CLI master promote <run>                             add the ticked candidates
-$CLI master refresh <run> [--repo <name>=<dir>]...    record the other repos' commits again
+$CLI master refresh <run> [--repo <name>=<dir>]...    record the other repos' commits again; clear what moved
 ```
 
 Statuses: `pass` (seen working), `fail` (seen broken, or found broken in
