@@ -407,6 +407,8 @@ function runMeta(run: Run, repo?: string, pr?: number): string[] {
 }
 
 const POSITIONAL = /^\d+(\.\d+)*$/;
+/** Page state keys of the promotion group's ticks: `promote:<item id>`. */
+const PROMOTE = "promote:";
 
 /**
  * A run's page state keyed by item id. Before 1.2 the page keyed it by
@@ -416,10 +418,11 @@ const POSITIONAL = /^\d+(\.\d+)*$/;
  * (ids may be digits). Anything else is returned as it is.
  */
 export function pageStateForRun(run: Run, state: PageState): PageState {
-  const keys = Object.keys(state);
+  // Promotion ticks name no position: they neither decide how the rest is read nor get mapped.
+  const keys = Object.keys(state).filter((k) => !k.startsWith(PROMOTE));
   const ids = new Set(allRunItems(run).map((i) => i.id));
   if (!keys.length || !keys.every((k) => POSITIONAL.test(k)) || keys.some((k) => ids.has(k))) return state;
-  const out: PageState = {};
+  const out: PageState = Object.fromEntries(Object.entries(state).filter(([k]) => k.startsWith(PROMOTE)));
   for (const k of keys) {
     const [si, ii, ...rest] = k.split(".").map(Number);
     const id = rest.length ? undefined : run.sections[si]?.items[ii]?.id;
@@ -449,6 +452,7 @@ export function runToChecklist(run: Run, dir: string, head: string, opts: { repo
       ...(run.roles.separate ? [] : ["Roles run in one context: the reviewer was not independent of the implementer."]),
     ],
     notCovered: run.not_covered,
+    ...promoteList(run),
     ...(run.retired?.length ? { retired: run.retired.map((r) => ({ text: r.text, reason: r.reason })) } : {}),
     sections: run.sections.map((s) => ({
       heading: s.heading,
@@ -486,6 +490,17 @@ export function runToChecklist(run: Run, dir: string, head: string, opts: { repo
   };
 }
 
+/** The candidates still to promote; none in a run that points at no master file. */
+function promoteList(run: Run): Pick<Checklist, "promote"> {
+  if (!run.master && !run.master_ref) return {};
+  const promote = allRunItems(run).flatMap((it) =>
+    it.master_candidate && !run.promoted?.includes(it.id)
+      ? [{ id: it.id, text: it.text, area: it.master_candidate.area, reason: it.master_candidate.reason }]
+      : []
+  );
+  return promote.length ? { promote } : {};
+}
+
 function evidenceText(it: RunItem): string {
   return it.evidence.map((e) => {
     const head = `[${e.kind}, ${e.origin}, ${e.commit.slice(0, 7)}${e.dirty ? "+dirty" : ""}] ${e.summary}`;
@@ -515,6 +530,8 @@ export interface Report {
   repo?: string;
   head: string;
   headDirty: boolean;
+  /** A master run whose starting set is gone, so its check was weaker. */
+  startMissing?: boolean;
   items: ReportItem[];
   /** `carried` and `after_release` are only present when there are some, so other reports are unchanged. */
   counts: Record<Exclude<Bucket, "carried" | "after_release">, number> & {
@@ -531,9 +548,16 @@ export interface Report {
  * evidence that it works, their problem that it doesn't. Otherwise the
  * verifier's status decides, and anything not proven by running it
  * (covered, blocked, needs_human, never run) needs a person. An after-release
- * check waits in its own bucket, outside the go/no-go.
+ * check waits in its own bucket, outside the go/no-go. A master item whose
+ * repos are `blocked` (unknown, dirty or moved) is never passed.
  */
-export function buildReport(run: Run, state: PageState, head: string, headDirty: boolean, opts: { repo?: string } = {}): Report {
+export function buildReport(
+  run: Run,
+  state: PageState,
+  head: string,
+  headDirty: boolean,
+  opts: { repo?: string; blocked?: (item: RunItem) => string[]; startMissing?: boolean } = {},
+): Report {
   const items: ReportItem[] = [];
   const byId = pageStateForRun(run, state);
   for (const s of run.sections) {
@@ -553,6 +577,11 @@ export function buildReport(run: Run, state: PageState, head: string, headDirty:
           : st === "fail" ? "failed" : st === "skip" ? "skipped" : st === "after_release" ? "after_release" : "needs_person";
         decidedBy = st ? `verifier: ${st}` : "not run";
       }
+      const held = bucket === "passed" ? opts.blocked?.(item) ?? [] : [];
+      if (held.length) {
+        bucket = "needs_person";
+        decidedBy = `${person ? "person: checked" : decidedBy}, but ${held.map((h) => `repo ${h}`).join(", ")}`;
+      }
       items.push({
         item,
         section: s.heading,
@@ -569,6 +598,7 @@ export function buildReport(run: Run, state: PageState, head: string, headDirty:
     ...(opts.repo ? { repo: opts.repo } : {}),
     head,
     headDirty,
+    ...(opts.startMissing ? { startMissing: true } : {}),
     items,
     counts: {
       failed: count("failed"),
@@ -579,7 +609,8 @@ export function buildReport(run: Run, state: PageState, head: string, headDirty:
       ...(count("after_release") ? { after_release: count("after_release") } : {}),
       not_covered: run.not_covered.length,
       total: items.length,
-      person_checked: items.filter((i) => i.decidedBy.startsWith("person")).length,
+      // A tick held back by a blocked repo decided nothing.
+      person_checked: items.filter((i) => i.decidedBy.startsWith("person") && !i.decidedBy.includes(", but repo ")).length,
     },
   };
 }
@@ -625,6 +656,26 @@ function reportLine(r: ReportItem, link: EvidenceLink): string {
   return parts.join("\n");
 }
 
+/** The master checklist's own count, its file and the commits it ran against; nothing without one. */
+function masterLines(rep: Report): string[] {
+  const m = rep.run.master;
+  if (!m) return [];
+  const rows = rep.items.filter((i) => i.item.origin === "master");
+  const count = (b: Bucket) => rows.filter((i) => i.bucket === b).length;
+  const repos = Object.entries(m.repos).map(([name, r]) =>
+    r.commit ? `${name} \`${r.commit.slice(0, 7)}\`${r.dirty ? " (dirty)" : ""}` : `${name} unknown`
+  );
+  return [
+    `Master checklist (${m.app}): ${count("passed")} of ${rows.length} passed, ${count("failed")} failed, ${count("needs_person")} need a person.`,
+    "",
+    `Master file \`${m.path}\` (sha256 \`${m.sha256.slice(0, 12)}\`); repos: ${repos.join(", ")}`,
+    "",
+    ...(rep.startMissing
+      ? ["**Weaker check:** the master checklist's starting set is missing, so items were checked against run.json's own list of ids, not their starting wording.", ""]
+      : []),
+  ];
+}
+
 /** The one-page report, markdown. Every count comes from the run, never from an agent's prose. */
 export function reportMarkdown(rep: Report, link: EvidenceLink = () => undefined): string {
   const { run, counts: c } = rep;
@@ -642,6 +693,7 @@ export function reportMarkdown(rep: Report, link: EvidenceLink = () => undefined
       c.person_checked ? ` · ${c.person_checked} decided by a person` : ""
     }`,
     "",
+    ...masterLines(rep),
     `Run on ${commit} (branch \`${run.branch}\`)${rep.repo ? ` in ${rep.repo}` : ""}${headNote}. ${roles}${run.rounds ? ` ${run.rounds} verify round${run.rounds > 1 ? "s" : ""}.` : ""}`,
     "",
   ];

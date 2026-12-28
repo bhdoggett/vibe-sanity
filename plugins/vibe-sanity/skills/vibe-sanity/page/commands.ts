@@ -11,7 +11,7 @@ import { keyId, type PageState, parsePageState, parseResults, renderHtml, resolv
 import { commitExists, type GitState, gitState, gitStateOrNone, isAncestor, pathsDirty, repoName, resolveRef } from "./git.ts";
 import { checkCarried } from "./carry.ts";
 import { findMaster } from "./master.ts";
-import { masterProblems } from "./master-check.ts";
+import { blockedReasons, masterProblems, masterStartMissing } from "./master-check.ts";
 import { addMaster } from "./master-run.ts";
 import { openPrNumber } from "./prhost.ts";
 import { buildRelease, findSources } from "./release.ts";
@@ -31,6 +31,7 @@ import {
   type Report,
   reportMarkdown,
   type Run,
+  type RunItem,
   runFolderName,
   runKey,
   runToChecklist,
@@ -654,12 +655,22 @@ export function repoOf(dir: string): string | undefined {
   }
 }
 
+/** What a report needs from the disk and git, read now: a repo can move while the page is open. */
+export function reportOpts(dir: string, run: Run, repo?: string) {
+  const { root } = gitStateOrNone(dir);
+  return {
+    repo,
+    blocked: (item: RunItem) => blockedReasons(run, item, root),
+    startMissing: masterStartMissing(dir, run),
+  };
+}
+
 /** Writes report.md. `known` saves the git lookups when the caller has them. */
 /** `repo` may be passed in, looked up once; git state is always read now, so the report notes a moved HEAD. */
 function writeReport(dir: string, run: Run, state: PageState, known?: { repo?: string }): string {
   const g = gitStateOrNone(dir);
   const repo = known ? known.repo : repoOf(dir);
-  const md = reportMarkdown(buildReport(run, state, g.commit, g.dirty, { repo }));
+  const md = reportMarkdown(buildReport(run, state, g.commit, g.dirty, reportOpts(dir, run, repo)));
   writeFileSync(join(dir, "report.md"), md);
   return md;
 }
@@ -937,7 +948,8 @@ async function serveRun(dir: string, args: Args, agent: string, servingFile: str
     return 1;
   }
   const end = gitStateOrNone(dir);
-  console.log(serveSummary(how, buildReport(current(), readState(dir, run), end.commit, end.dirty).counts, join(dir, "report.md")));
+  const last = current();
+  console.log(serveSummary(how, buildReport(last, readState(dir, last), end.commit, end.dirty, reportOpts(dir, last)).counts, join(dir, "report.md")));
   return 0;
 }
 

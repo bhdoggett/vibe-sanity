@@ -87,6 +87,8 @@ export interface Checklist {
   notCovered?: string[];
   /** Checks from the earlier run that no longer apply, shown collapsed like Not covered. */
   retired?: { text: string; reason: string }[];
+  /** Checks the person may add to the master checklist, ticked under `promote:<id>`. */
+  promote?: { id: string; text: string; area: string; reason: string }[];
   /**
    * What the page's browser storage is keyed by: the run folder's or the
    * markdown file's absolute path, so two checklists with the same title never
@@ -490,6 +492,20 @@ function renderRetired(items: { text: string; reason: string }[]): string {
 </details>`;
 }
 
+/** The candidates for the master checklist: open, unticked, and no part of the progress counts. */
+function renderPromote(items: NonNullable<Checklist["promote"]>): string {
+  return `<details class="promote" open>
+<summary>Promote to master checklist <span class="count">${items.length}</span></summary>
+<ul>${
+    items.map((x) =>
+      `<li data-promote="${escapeHtml(x.id)}">
+  <label><input type="checkbox"><span>${inline(x.text)}<small><b>${inline(x.area)}</b>: ${inline(x.reason)}</small></span></label>
+</li>`
+    ).join("\n")
+  }</ul>
+</details>`;
+}
+
 /**
  * The page. `served` is for `serve`: the page then loads and saves its state
  * through the local server, and offers "Send to <agent>" in the dock.
@@ -572,6 +588,7 @@ ${served ? `<div class="banner banner-stopped" id="server-stopped" role="alert" 
 ${intro}
 </div>
 ${sections}
+${list.promote?.length ? renderPromote(list.promote) : ""}
 </main>
 <footer class="dock${served ? "" : " static"}">
   <span class="keys" aria-hidden="true">
@@ -881,6 +898,19 @@ ${sections}
     note.addEventListener('input', () => {
       state[id] = { ...state[id], note: note.value };
       toggle.classList.toggle('has-note', !!note.value);
+      save();
+    });
+  }
+
+  // Promotion ticks are saved like the rest, under keys no test has.
+  for (const li of document.querySelectorAll('li[data-promote]')) {
+    const id = 'promote:' + li.dataset.promote;
+    const box = li.querySelector('input');
+    box.checked = !!(state[id] || {}).done;
+    li.classList.toggle('done', box.checked);
+    box.addEventListener('change', () => {
+      state[id] = { done: box.checked };
+      li.classList.toggle('done', box.checked);
       save();
     });
   }

@@ -395,3 +395,21 @@ test("a saved page's dock is marked static and hides where its key hints do; key
   assert.match(renderHtml(list), /\.actions button\[data-key\]::after \{[^}]*visibility: hidden;/);
   assertStringIncludes(renderHtml(list), "li.current > .row .actions button[data-key]::after { visibility: visible; }");
 });
+
+test("renderHtml shows the promote group with unticked boxes", () => {
+  const list = parseChecklist("# T\n## A\n- a\n");
+  const html = renderHtml({ ...list, promote: [{ id: "x", text: "Sign in `works`", area: "Log<in", reason: "used by everyone" }] }, { served: true });
+  assertStringIncludes(html, "Promote to master checklist <span class=\"count\">1</span>");
+  assert.match(html, /<li data-promote="x">\s*<label><input type="checkbox">/);
+  assertStringIncludes(html, "Sign in <code>works</code>");
+  assertStringIncludes(html, "used by everyone");
+  assertStringIncludes(html, "Log&lt;in");
+  assert.ok(html.indexOf('data-promote="x"') > html.indexOf("</section>"), "after the sections");
+  for (const none of [list, { ...list, promote: [] }]) {
+    assertEquals(renderHtml(none).includes('<details class="promote"'), false);
+  }
+});
+
+test("parsePageState accepts promotion ticks", () => {
+  assert.ok(parsePageState({ "promote:x": { done: true } }));
+});

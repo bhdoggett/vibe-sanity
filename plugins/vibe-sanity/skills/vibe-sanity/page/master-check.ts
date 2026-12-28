@@ -62,6 +62,11 @@ export function blockedRepos(run: Run, item: RunItem, root: string): string[] {
   return itemRepos(run, item).filter((name) => blockReason(run, item, name, root) !== null);
 }
 
+/** `blockedRepos` with why, as the report words it: "api unknown". */
+export function blockedReasons(run: Run, item: RunItem, root: string): string[] {
+  return blockedRepos(run, item, root).map((name) => `${name} ${blockReason(run, item, name, root)!.why}`);
+}
+
 /** A master run whose start is not in the store, so its wording can't be checked. */
 export function masterStartMissing(dir: string, run: Run): boolean {
   if (!run.master) return false;
