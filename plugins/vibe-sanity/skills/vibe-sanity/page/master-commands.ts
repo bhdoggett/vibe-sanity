@@ -369,6 +369,8 @@ async function cmdMasterReview(args: Args, agent: string): Promise<number> {
   return 0;
 }
 
+const SUBCOMMANDS = ["init", "review", "find", "link", "add", "remove", "list", "render", "validate", "refresh", "promote"];
+
 export async function cmdMaster(args: Args, agent: string): Promise<number> {
   const sub = args.positional[0];
   const root = gitStateOrNone(process.cwd()).root;
@@ -436,7 +438,7 @@ export async function cmdMaster(args: Args, agent: string): Promise<number> {
       }
     }
     default:
-      console.error(`master: unknown subcommand ${sub ?? "(none)"}; see ${MASTER_FILE} commands in the usage`);
+      console.error(`master: unknown subcommand ${sub ?? "(none)"}; one of ${SUBCOMMANDS.join(", ")} (see \`cli.ts master\` in the usage)`);
       return 2;
   }
 }

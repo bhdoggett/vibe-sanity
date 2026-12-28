@@ -341,3 +341,22 @@ test("serve stamps HEAD on a master item's tick, and keeps the stamp while it st
   saved = await put({ invoice: { done: true }, login: { done: true } });
   assert.equal(saved.invoice.commit, second, "ticked again, it gets the commit now");
 });
+
+test("init says how to fix a dirty repo: refresh for another repo, commit first for this one", () => {
+  const { a, b } = setup();
+  writeFileSync(join(b, "x.txt"), "x");
+  writeFileSync(join(a, "y.txt"), "y");
+  const r = cli(a, "init", "--master", "--repo", `api=${b}`);
+  assert.equal(r.code, 0, r.err);
+  const dir = r.out.trim();
+  assert.ok(r.err.includes(`api: has uncommitted changes; commit them there, then \`master refresh ${dir}\``), r.err);
+  assert.ok(r.err.includes("web: has uncommitted changes; commit them before the verifier runs"), r.err);
+  assert.doesNotMatch(r.err, /init again/);
+});
+
+test("an unknown master subcommand names them", () => {
+  const { a } = setup();
+  const r = cli(a, "master", "bogus");
+  assert.equal(r.code, 2);
+  assert.match(r.err, /^master: unknown subcommand bogus; one of init, review, find, link, add, remove, list, render, validate, refresh, promote \(see `cli\.ts master` in the usage\)$/m);
+});

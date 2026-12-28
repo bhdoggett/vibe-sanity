@@ -212,13 +212,18 @@ interface MasterJoin {
 }
 
 /** The note init prints about a joined master: item count, and each repo that is unknown or dirty. */
-function masterNotes(run: Run, path: string): string[] {
+function masterNotes(run: Run, path: string, dir: string): string[] {
   const m = run.master!;
   const lines = [`Master checklist: ${m.ids.length} items from ${path}`];
   for (const [name, st] of Object.entries(m.repos)) {
     if (st.commit === undefined) {
       lines.push(`  ${name}: no known checkout; master items using it can't pass. Fix: master link --checkout in that repo, or --repo ${name}=<dir>`);
-    } else if (st.dirty) lines.push(`  ${name}: has uncommitted changes; commit them, then init again`);
+    } else if (st.dirty) {
+      // This repo is read again when items run; another is as recorded until refreshed.
+      lines.push(name === m.repo
+        ? `  ${name}: has uncommitted changes; commit them before the verifier runs`
+        : `  ${name}: has uncommitted changes; commit them there, then \`master refresh ${dir}\``);
+    }
   }
   return lines;
 }
@@ -299,7 +304,7 @@ export async function cmdInit(args: Args): Promise<number> {
     writeRaw(dir, run);
   }
   console.log(dir);
-  if (join_) console.error(masterNotes(run, join_.path).join("\n"));
+  if (join_) console.error(masterNotes(run, join_.path, dir).join("\n"));
   if (g.dirty) console.error("Note: the tree has uncommitted changes; the report will say so.");
   return 0;
 }
@@ -383,7 +388,7 @@ async function initRelease(args: Args, g: GitState, master?: MasterJoin, found?:
   lines.push(`Carried ${carried} of ${start.checks.length} checks; ${start.checks.length - carried} to run again.`);
   if (sources.unmatched.length === 0) lines.push("Commits not matched to a PR: none.");
   else lines.push(`Commits not matched to a PR (${sources.unmatched.length}):`, ...sources.unmatched.map((u) => `  ${u}`));
-  if (master) lines.push(...masterNotes(run, master.path));
+  if (master) lines.push(...masterNotes(run, master.path, dir));
   console.error(lines.join("\n"));
   if (g.dirty) console.error("Note: the tree has uncommitted changes; the report will say so.");
   return 0;
