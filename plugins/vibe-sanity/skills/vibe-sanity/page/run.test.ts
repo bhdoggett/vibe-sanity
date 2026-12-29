@@ -671,3 +671,11 @@ test("a requested entry's note is redacted line by line before it becomes one li
   assert.equal(cookie.includes("sid=abc"), false);
   assert.match(cookie, /then check dark mode at 400px$/);
 });
+
+test("the report keeps a requested note's text after a line with a secret", () => {
+  const run = makeRun([item("x")], { not_covered: ["A"] });
+  const note = "Use this:\nCookie: sid=abc\nthen check dark mode at 400px";
+  const md = reportMarkdown(buildReport(run, { [coverKey("A")]: { done: true, note } }, C1, false));
+  assert.match(md, /^- A: Use this: .*then check dark mode at 400px$/m);
+  assert.equal(md.includes("sid=abc"), false);
+});

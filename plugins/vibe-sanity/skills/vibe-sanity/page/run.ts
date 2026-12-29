@@ -420,6 +420,7 @@ const apart = (key: string): boolean => key.startsWith(PROMOTE) || key.startsWit
 /** A Not covered entry the person asked to have covered. */
 export interface CoverRequest {
   text: string;
+  /** Redacted, on one line. */
   note?: string;
 }
 
@@ -716,9 +717,13 @@ function masterLines(rep: Report): string[] {
   ];
 }
 
-/** A requested entry as one bullet, for the report and for what `serve` prints. */
+/**
+ * A requested entry as one bullet, for the report and for what `serve` prints.
+ * `coverRequests` redacted the note line by line. Redacting it again as one
+ * line would drop everything after a header such as `Cookie:`.
+ */
 export function requestLine(r: CoverRequest): string {
-  return `- ${redact(r.text)}${r.note ? `: ${redact(r.note)}` : ""}`;
+  return `- ${redact(r.text)}${r.note ? `: ${r.note}` : ""}`;
 }
 
 /** The one-page report, markdown. Every count comes from the run, never from an agent's prose. */
