@@ -114,7 +114,8 @@ report. Then:
 
 1. Send the reviewer back with those entries and notes, to turn each into an
    item and remove it from `not_covered` (`roles/reviewer.md`, section 2).
-2. Send the verifier the new ids, and increase `rounds` in `run.json`.
+2. Send the verifier the new ids, and increase `rounds` in `run.json`. Fix
+   failures as in section 4; this round doesn't count toward its limit.
 3. Serve the run again and give the person the URL. Their earlier ticks stay.
 
 A run keeps the same URL each time it is served (another port only when that

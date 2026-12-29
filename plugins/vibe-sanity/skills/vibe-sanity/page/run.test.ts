@@ -662,3 +662,12 @@ test("only a run's page offers to cover Not covered entries", () => {
   assert.equal(masterChecklist(m, { file: "f.json" }).coverable, undefined);
   assert.equal(draftChecklist(m, "/d.json").coverable, undefined);
 });
+
+test("a requested entry's note is redacted line by line before it becomes one line", () => {
+  const run = makeRun([], { not_covered: ["A"] });
+  const note = (text: string) => coverRequests(run, { [coverKey("A")]: { done: true, note: text } })[0].note ?? "";
+  assert.equal(note("Send it with\nX-Auth-Token: s3cr3tvalue99").includes("s3cr3tvalue99"), false);
+  const cookie = note("Use this:\nCookie: sid=abc\nthen check dark mode at 400px");
+  assert.equal(cookie.includes("sid=abc"), false);
+  assert.match(cookie, /then check dark mode at 400px$/);
+});

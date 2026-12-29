@@ -428,7 +428,8 @@ export function coverRequests(run: Run, state: PageState): CoverRequest[] {
   return run.not_covered.flatMap((text) => {
     const mark = state[coverKey(text)];
     if (!mark?.done) return [];
-    const note = mark.note?.replace(/\s+/g, " ").trim();
+    // Redacted first: some secrets are only recognised at the start of a line.
+    const note = redact(mark.note ?? "").replace(/\s+/g, " ").trim();
     return [{ text, ...(note ? { note } : {}) }];
   });
 }
