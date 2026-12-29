@@ -674,7 +674,7 @@ test("requestedLines tells the agent what to do with each entry, redacted, and s
     "- B: x",
   ]);
   const secret = `ghp_${"a1B2".repeat(9)}`;
-  assert.equal(requestedLines([{ text: "B", note: secret }]).join().includes(secret), false);
+  assert.equal(requestedLines([{ text: `B ${secret}` }]).join().includes(secret), false);
 });
 
 for (const [how, extra] of [["Done", []], ["Timed out", ["--timeout-hours", "0.001"]]] as const) {
