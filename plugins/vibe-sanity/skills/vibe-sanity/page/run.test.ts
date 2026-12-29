@@ -3,11 +3,12 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { renderHtml } from "./checklist.ts";
+import { coverKey, renderHtml } from "./checklist.ts";
 import { blockedReasons } from "./master-check.ts";
 import {
   buildReport,
   commitMark,
+  coverRequests,
   type Evidence,
   pageStateForRun,
   reportMarkdown,
@@ -613,4 +614,42 @@ test("runToChecklist lists candidates not yet promoted, when there is a master f
   assert.deepEqual(list({ master_ref: { path: "/m.json" }, promoted: ["y"] }), [{ id: "x", text: "Check x", ...cand }]);
   assert.equal(list({ master: master({}) })?.length, 2);
   assert.equal(list({}), undefined);
+});
+
+// ---- Not covered entries a person asked for ----
+
+test("coverRequests lists marked entries still in not_covered, in its order, with one-line notes", () => {
+  const run = makeRun([], { not_covered: ["A", "B"] });
+  assert.deepEqual(
+    coverRequests(run, { [coverKey("B")]: { done: true, note: "x\ny" }, [coverKey("gone")]: { done: true } }),
+    [{ text: "B", note: "x y" }],
+  );
+  assert.deepEqual(coverRequests(run, { [coverKey("B")]: { done: true }, [coverKey("A")]: { done: true, note: " " } }), [{ text: "A" }, { text: "B" }]);
+  assert.deepEqual(coverRequests(run, { [coverKey("A")]: { done: false, note: "x" } }), []);
+});
+
+test("an old positional state keeps its cover marks when it is mapped", () => {
+  const run = makeRun([item("x")]);
+  const cover = { [coverKey("A")]: { done: true } };
+  assert.deepEqual(pageStateForRun(run, { "0.0": { done: true }, ...cover }), { x: { done: true }, ...cover });
+});
+
+test("the report lists requested entries apart, redacted, and changes no count", () => {
+  const run = makeRun([item("x")], { not_covered: ["A", "B"] });
+  const secret = `ghp_${"a1B2".repeat(9)}`;
+  const rep = buildReport(run, { [coverKey("B")]: { done: true, note: `use ${secret}\nplease` } }, C1, false);
+  const none = buildReport(run, {}, C1, false);
+  assert.deepEqual(rep.counts, none.counts);
+  const md = reportMarkdown(rep);
+  assert.match(md, /2 not covered \(1 requested\)/);
+  assert.match(md, /### Requested, not covered yet \(1\)\n\n- B: use [^\n]* please\n\n### Not covered \(lower risk\) \(1\)\n\n- A\n/);
+  assert.equal(md.includes(secret), false);
+  assert.equal(reportMarkdown(none).includes("equested"), false);
+});
+
+test("with every entry requested, the report does not claim the reviewer listed none", () => {
+  const run = makeRun([item("x")], { not_covered: ["A"] });
+  const md = reportMarkdown(buildReport(run, { [coverKey("A")]: { done: true } }, C1, false));
+  assert.match(md, /### Requested, not covered yet \(1\)/);
+  assert.equal(md.includes("### Not covered (lower risk)"), false);
 });

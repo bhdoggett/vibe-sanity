@@ -173,6 +173,11 @@ export function keyId(key: string): string {
   return createHash("sha256").update(key).digest("hex").slice(0, 16);
 }
 
+/** The page state key of a Not covered entry's "cover this" mark: by its text, as entries have no id. */
+export function coverKey(text: string): string {
+  return `cover:${keyId(text)}`;
+}
+
 export function countItems(items: Item[]): number {
   return items.reduce((n, i) => n + 1 + countItems(i.children), 0);
 }

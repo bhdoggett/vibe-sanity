@@ -16,7 +16,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { basename, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import type { AgentResult, Checklist, Item, PageState } from "./checklist.ts";
+import { type AgentResult, type Checklist, coverKey, type Item, type PageState } from "./checklist.ts";
 import { redact } from "./redact.ts";
 
 export const SCHEMA_VERSION = 1;
@@ -414,6 +414,24 @@ function runMeta(run: Run, repo?: string, pr?: number): string[] {
 const POSITIONAL = /^\d+(\.\d+)*$/;
 /** Page state keys of the promotion group's ticks: `promote:<item id>`. */
 const PROMOTE = "promote:";
+/** Page state keys that name no item: promotion ticks, and marks on Not covered entries (`coverKey`). */
+const apart = (key: string): boolean => key.startsWith(PROMOTE) || key.startsWith("cover:");
+
+/** A Not covered entry the person asked to have covered. */
+export interface CoverRequest {
+  text: string;
+  note?: string;
+}
+
+/** The entries marked to be covered. A mark whose entry is gone or reworded is ignored. */
+export function coverRequests(run: Run, state: PageState): CoverRequest[] {
+  return run.not_covered.flatMap((text) => {
+    const mark = state[coverKey(text)];
+    if (!mark?.done) return [];
+    const note = mark.note?.replace(/\s+/g, " ").trim();
+    return [{ text, ...(note ? { note } : {}) }];
+  });
+}
 
 /**
  * A run's page state keyed by item id. Before 1.2 the page keyed it by
@@ -423,11 +441,11 @@ const PROMOTE = "promote:";
  * (ids may be digits). Anything else is returned as it is.
  */
 export function pageStateForRun(run: Run, state: PageState): PageState {
-  // Promotion ticks name no position: they neither decide how the rest is read nor get mapped.
-  const keys = Object.keys(state).filter((k) => !k.startsWith(PROMOTE));
+  // These name no position: they neither decide how the rest is read nor get mapped.
+  const keys = Object.keys(state).filter((k) => !apart(k));
   const ids = new Set(allRunItems(run).map((i) => i.id));
   if (!keys.length || !keys.every((k) => POSITIONAL.test(k)) || keys.some((k) => ids.has(k))) return state;
-  const out: PageState = Object.fromEntries(Object.entries(state).filter(([k]) => k.startsWith(PROMOTE)));
+  const out: PageState = Object.fromEntries(Object.entries(state).filter(([k]) => apart(k)));
   for (const k of keys) {
     const [si, ii, ...rest] = k.split(".").map(Number);
     const id = rest.length ? undefined : run.sections[si]?.items[ii]?.id;
@@ -540,6 +558,8 @@ export interface Report {
   /** The master file as the report may name it: never an absolute path. */
   masterFile?: string;
   items: ReportItem[];
+  /** Not covered entries the person asked for: no checks yet, so in no count. */
+  requested: CoverRequest[];
   /** `carried` and `after_release` are only present when there are some, so other reports are unchanged. */
   counts: Record<Exclude<Bucket, "carried" | "after_release">, number> & {
     carried?: number;
@@ -611,6 +631,7 @@ export function buildReport(
     ...(opts.startMissing ? { startMissing: true } : {}),
     ...(run.master ? { masterFile: shownPath(run.master.path, opts.root) } : {}),
     items,
+    requested: coverRequests(run, byId),
     counts: {
       failed: count("failed"),
       needs_person: count("needs_person"),
@@ -693,6 +714,11 @@ function masterLines(rep: Report): string[] {
   ];
 }
 
+/** A requested entry as one bullet, for the report and for what `serve` prints. */
+export function requestLine(r: CoverRequest): string {
+  return `- ${redact(r.text)}${r.note ? `: ${redact(r.note)}` : ""}`;
+}
+
 /** The one-page report, markdown. Every count comes from the run, never from an agent's prose. */
 export function reportMarkdown(rep: Report, link: EvidenceLink = () => undefined): string {
   const { run, counts: c } = rep;
@@ -706,7 +732,7 @@ export function reportMarkdown(rep: Report, link: EvidenceLink = () => undefined
     "",
     `**${c.failed} failed · ${c.needs_person} need a person · ${
       c.carried ? `${c.passed + c.carried} passed (${c.carried} carried over)` : `${c.passed} passed`
-    } · ${c.skipped} skipped${c.after_release ? ` · ${c.after_release} after release` : ""}** · ${c.not_covered} not covered${
+    } · ${c.skipped} skipped${c.after_release ? ` · ${c.after_release} after release` : ""}** · ${c.not_covered} not covered${rep.requested.length ? ` (${rep.requested.length} requested)` : ""}${
       c.person_checked ? ` · ${c.person_checked} decided by a person` : ""
     }`,
     "",
@@ -728,13 +754,15 @@ export function reportMarkdown(rep: Report, link: EvidenceLink = () => undefined
     lines.push("_Can only be checked once the release is public. Tick them on the page after publishing (serve this run again), then run report._", "");
     lines.push(rep.items.filter((i) => i.bucket === "after_release").map((r) => reportLine(r, link)).join("\n"), "");
   }
-  lines.push(`### Not covered (lower risk) (${run.not_covered.length})`, "");
-  lines.push(
-    run.not_covered.length
-      ? run.not_covered.map((x) => `- ${redact(x)}`).join("\n")
-      : "_None: the reviewer listed no lower-risk checks it left out._",
-    "",
-  );
+  if (rep.requested.length) {
+    lines.push(`### Requested, not covered yet (${rep.requested.length})`, "", ...rep.requested.map(requestLine), "");
+  }
+  const asked = new Set(rep.requested.map((r) => r.text));
+  const left = run.not_covered.filter((x) => !asked.has(x));
+  if (left.length || !asked.size) {
+    lines.push(`### Not covered (lower risk) (${left.length})`, "");
+    lines.push(left.length ? left.map((x) => `- ${redact(x)}`).join("\n") : "_None: the reviewer listed no lower-risk checks it left out._", "");
+  }
   section("Skipped", "skipped", "None.");
   if (run.retired?.length) {
     lines.push(`### Retired (${run.retired.length})`, "");
