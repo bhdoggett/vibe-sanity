@@ -30,6 +30,7 @@ import {
   pageStateForRun,
   type Report,
   reportMarkdown,
+  requestLine,
   type Run,
   type RunItem,
   runFolderName,
@@ -761,6 +762,15 @@ export function serveSummary(how: "done" | "timeout", c: Report["counts"], repor
   return `${how === "done" ? "Done" : "Timed out"}: ${c.failed} failed, ${c.needs_person} need a person, ${passed}, ${c.skipped} skipped${later}. Report: ${reportPath}`;
 }
 
+/** What `serve` prints for the agent when the person asked for Not covered entries. */
+export function requestedLines(requested: Report["requested"]): string[] {
+  if (!requested.length) return [];
+  return [
+    `Requested, not covered yet (${requested.length}): turn these into checks, verify them, then serve this run again.`,
+    ...requested.map(requestLine),
+  ];
+}
+
 /** What serving.json holds while a run is served. The url is empty until the server listens. */
 interface Serving {
   pid: number;
@@ -973,7 +983,8 @@ async function serveRun(dir: string, args: Args, agent: string, servingFile: str
   }
   const end = gitStateOrNone(dir);
   const last = current();
-  console.log(serveSummary(how, buildReport(last, readState(dir, last), end.commit, end.dirty, reportOpts(dir, last)).counts, join(dir, "report.md")));
+  const rep = buildReport(last, readState(dir, last), end.commit, end.dirty, reportOpts(dir, last));
+  console.log([serveSummary(how, rep.counts, join(dir, "report.md")), ...requestedLines(rep.requested)].join("\n"));
   return 0;
 }
 

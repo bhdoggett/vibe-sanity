@@ -42,6 +42,11 @@ truly are none, leave it `[]` and the report says so. Master items (the
 "Master: ..." sections) sit outside that cap: don't count them, and don't
 drop your own items to make room for them.
 
+**Sent back with requested entries?** The person marked those `not_covered`
+lines as wanted. Write each one as an item (section 3), following their note,
+and remove its line from `not_covered`. These sit outside the cap too. Leave
+every other item as it is.
+
 ## 3. Write the items
 
 Edit `sections` in `<run>/run.json`. Each section is

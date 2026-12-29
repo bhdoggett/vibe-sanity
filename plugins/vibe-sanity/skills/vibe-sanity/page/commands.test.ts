@@ -4,6 +4,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { coverKey } from "./checklist.ts";
 
 const CLI = new URL("./cli.ts", import.meta.url).pathname;
 
@@ -662,3 +663,35 @@ test("init on an existing run keeps its ticks", () => {
   assert.equal(cli(repo, {}, "init").code, 0);
   assert.ok(existsSync(join(dir, "page-state.json")));
 });
+
+// ---- Not covered entries a person asked for ----
+
+test("requestedLines tells the agent what to do with each entry, redacted, and says nothing when there are none", async () => {
+  const { requestedLines } = await import("./commands.ts");
+  assert.deepEqual(requestedLines([]), []);
+  assert.deepEqual(requestedLines([{ text: "B", note: "x" }]), [
+    "Requested, not covered yet (1): turn these into checks, verify them, then serve this run again.",
+    "- B: x",
+  ]);
+  const secret = `ghp_${"a1B2".repeat(9)}`;
+  assert.equal(requestedLines([{ text: "B", note: secret }]).join().includes(secret), false);
+});
+
+for (const [how, extra] of [["Done", []], ["Timed out", ["--timeout-hours", "0.001"]]] as const) {
+  test(`serve prints the requested entries when it ends: ${how}`, async () => {
+    const { repo, dir } = setup();
+    const run = readRun(dir);
+    run.not_covered = ["Dark theme contrast", "Left alone"];
+    writeFileSync(join(dir, "run.json"), JSON.stringify(run, null, 2));
+    const s = await startServe(repo, dir, "--port", "0", ...extra);
+    try {
+      assert.equal((await s.put({ [coverKey("Dark theme contrast")]: { done: true, note: "narrow too" } })).status, 204);
+      if (how === "Done") await s.finish();
+      assert.equal(await s.exited, 0, s.io.err);
+    } finally {
+      s.stop();
+    }
+    assert.match(s.io.out, new RegExp(`${how}: .*\\nRequested, not covered yet \\(1\\): .*\\n- Dark theme contrast: narrow too\\n`));
+    assert.equal(s.io.out.includes("Left alone"), false);
+  });
+}
