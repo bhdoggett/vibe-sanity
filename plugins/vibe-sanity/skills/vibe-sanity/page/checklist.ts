@@ -89,6 +89,8 @@ export interface Checklist {
   notCovered?: string[];
   /** The collapsed list's title, when "Not covered (lower risk)" is not what it holds. */
   notCoveredLabel?: string;
+  /** The person may mark Not covered entries to be covered, kept under `coverKey`. Off where no reviewer would act on it. */
+  coverable?: boolean;
   /** Steps as plain numbered text: for a page where ticking means something other than "tested". */
   plainSteps?: boolean;
   /** Checks from the earlier run that no longer apply, shown collapsed like Not covered. */
@@ -493,14 +495,22 @@ function renderItems(items: Item[], prefix: string, ctx: RenderContext, depth = 
 }
 
 /** The "Not covered" list: collapsed, one bullet per check, with its count. */
-function renderNotCovered(items: string[], label = "Not covered (lower risk)"): string {
+function renderNotCovered(items: string[], label = "Not covered (lower risk)", coverable = false): string {
   if (!items.length) {
     return `<p><strong>Not covered (lower risk):</strong> none listed by the reviewer.</p>`;
   }
   return `<details class="not-covered">
-<summary>${escapeHtml(label)} <span class="count">${items.length}</span></summary>
-<ul>${items.map((x) => `<li>${inline(x)}</li>`).join("\n")}</ul>
+<summary>${escapeHtml(label)} <span class="count">${items.length}</span>${coverable ? '<span class="cover-count"></span>' : ""}</summary>
+<ul${coverable ? ' class="coverable"' : ""}>${items.map((x) => (coverable ? renderCoverable(x) : `<li>${inline(x)}</li>`)).join("\n")}</ul>
 </details>`;
+}
+
+/** An entry the person can ask for. A toggle, not a checkbox: a tick on this page means "tested". */
+function renderCoverable(text: string): string {
+  return `<li data-cover="${coverKey(text)}" data-text="${escapeHtml(text)}">
+  <button type="button" class="cover-toggle" aria-pressed="false">Cover this</button>
+  <div><span>${inline(text)}</span><textarea class="cover-note" aria-label="Note for this check" placeholder="What to check, if it isn't obvious" hidden></textarea></div>
+</li>`;
 }
 
 /** The "Retired" list: checks from the earlier run that were dropped, collapsed. */
@@ -542,7 +552,7 @@ export function renderHtml(
   };
   const intro = [
     ...list.intro.map((p) => `<p>${inline(p)}</p>`),
-    ...(list.notCovered ? [renderNotCovered(list.notCovered, list.notCoveredLabel)] : []),
+    ...(list.notCovered ? [renderNotCovered(list.notCovered, list.notCoveredLabel, list.coverable)] : []),
     ...(list.retired?.length ? [renderRetired(list.retired)] : []),
   ].join("\n");
   const sections = list.sections.map((s, i) =>
@@ -936,6 +946,40 @@ ${list.promote?.length ? renderPromote(list.promote) : ""}
     });
   }
 
+  // Uncovered entries the person asks for: no part of the progress counts.
+  const covers = [...document.querySelectorAll('li[data-cover]')];
+  const wanted = () => covers.filter((li) => (state[li.dataset.cover] || {}).done);
+  const showCoverCount = () => {
+    const n = wanted().length;
+    document.querySelector('.cover-count').textContent = n ? n + ' to cover' : '';
+  };
+  for (const li of covers) {
+    const id = li.dataset.cover;
+    const btn = li.querySelector('.cover-toggle');
+    const note = li.querySelector('.cover-note');
+    const show = () => {
+      const on = !!(state[id] || {}).done;
+      btn.setAttribute('aria-pressed', String(on));
+      btn.textContent = on ? 'Will cover' : 'Cover this';
+      note.hidden = !on;
+    };
+    note.value = (state[id] || {}).note || '';
+    show();
+    // Turned off, the note is kept for when it is turned on again.
+    btn.addEventListener('click', () => {
+      state[id] = { ...state[id], done: !(state[id] || {}).done };
+      show();
+      showCoverCount();
+      save();
+    });
+    note.addEventListener('input', () => {
+      state[id] = { ...state[id], note: note.value };
+      save();
+    });
+  }
+  if (covers.length) showCoverCount();
+  if (wanted().length) covers[0].closest('details').open = true;
+
   for (const kind of ['done', 'skipped']) {
     const btn = hideButtons[kind];
     const store = kind === 'done' ? ':hideDone' : ':hideSkipped';
@@ -983,6 +1027,15 @@ ${list.promote?.length ? renderPromote(list.promote) : ""}
         if (li.dataset.agentGif) lines.push('  '.repeat(depth + 1) + '> Recording: ' + li.dataset.agentGif);
         if (li.dataset.agentVideo) lines.push('  '.repeat(depth + 1) + '> Video: ' + li.dataset.agentVideo);
         if (st.note) lines.push('  '.repeat(depth + 1) + '> ' + st.note.replace(/\\n/g, ' '));
+      }
+      lines.push('');
+    }
+    if (wanted().length) {
+      lines.push('### Requested, not covered yet');
+      for (const li of wanted()) {
+        lines.push('- ' + li.dataset.text);
+        const n = (state[li.dataset.cover] || {}).note;
+        if (n) lines.push('  > ' + n.replace(/\\n/g, ' '));
       }
       lines.push('');
     }

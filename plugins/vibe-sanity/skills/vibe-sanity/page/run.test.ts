@@ -4,7 +4,9 @@ import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { coverKey, renderHtml } from "./checklist.ts";
+import type { MasterFile } from "./master.ts";
 import { blockedReasons } from "./master-check.ts";
+import { draftChecklist, masterChecklist } from "./master-commands.ts";
 import {
   buildReport,
   commitMark,
@@ -185,7 +187,7 @@ test("the page shows found items, older-commit marks and one-context runs", () =
   const html = renderHtml(list);
   assert.match(html, /Found in review:<\/strong> Check f/);
   // Not covered is a collapsed list, one bullet per check, with its count.
-  assert.match(html, /<details class="not-covered">\s*<summary>Not covered \(lower risk\) <span class="count">1<\/span><\/summary>\s*<ul><li>Copy on the empty state<\/li><\/ul>/);
+  assert.match(html, /<details class="not-covered">\s*<summary>Not covered \(lower risk\) <span class="count">1<\/span>.*<\/summary>\s*<ul class="coverable"><li data-cover=[^>]*>[\s\S]*?<span>Copy on the empty state<\/span>/);
   assert.doesNotMatch(html, /<details class="not-covered" open/);
   assert.match(renderHtml({ ...list, notCovered: [] }), /Not covered \(lower risk\):<\/strong> none listed by the reviewer\./);
   assert.doesNotMatch(renderHtml({ ...list, notCovered: undefined }), /Not covered/);
@@ -652,4 +654,11 @@ test("with every entry requested, the report does not claim the reviewer listed 
   const md = reportMarkdown(buildReport(run, { [coverKey("A")]: { done: true } }, C1, false));
   assert.match(md, /### Requested, not covered yet \(1\)/);
   assert.equal(md.includes("### Not covered (lower risk)"), false);
+});
+
+test("only a run's page offers to cover Not covered entries", () => {
+  assert.equal(runToChecklist(makeRun([item("x")]), "/r", C1).coverable, true);
+  const m = { schema_version: 1, app: "App", repos: [{ name: "web" }], areas: [], not_covered: ["A"] } as MasterFile;
+  assert.equal(masterChecklist(m, { file: "f.json" }).coverable, undefined);
+  assert.equal(draftChecklist(m, "/d.json").coverable, undefined);
 });

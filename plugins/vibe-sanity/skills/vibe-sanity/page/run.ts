@@ -475,6 +475,7 @@ export function runToChecklist(run: Run, dir: string, head: string, opts: { repo
       ...(run.roles.separate ? [] : ["Roles run in one context: the reviewer was not independent of the implementer."]),
     ],
     notCovered: run.not_covered,
+    coverable: true,
     ...promoteList(run),
     ...(run.retired?.length ? { retired: run.retired.map((r) => ({ text: r.text, reason: r.reason })) } : {}),
     sections: run.sections.map((s) => ({
