@@ -228,6 +228,16 @@ test("master render --html shows the file's path in its repo when reached throug
   assert.doesNotMatch(html, /\.\.\//);
 });
 
+test("the master page keeps its ticks under its own key, and --output makes missing folders", async () => {
+  const { masterChecklist } = await import("./master-commands.ts");
+  assert.equal(masterChecklist(MASTER, { file: "vibe-sanity.master.json", repo: "web" }).key, "master:web/vibe-sanity.master.json");
+  const dir = withMaster();
+  const page = join(dir, "out", "deep", "m.html");
+  const r = cli(dir, "master", "render", "--html", "--output", page, "--no-open");
+  assert.equal(r.code, 0, r.err);
+  assert.ok(existsSync(page));
+});
+
 const FILE = "vibe-sanity.master.json";
 const DRAFT = "vibe-sanity.master.draft.json";
 const json = (path: string) => JSON.parse(readFileSync(path, "utf8"));

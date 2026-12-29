@@ -52,6 +52,11 @@ test("validateMaster accepts the spec example", () => {
 test("intro is an optional list of paragraphs, kept after app when written", () => {
   assert.deepEqual(validateMaster({ ...EXAMPLE, intro: ["Our words."] }), []);
   assert.deepEqual(validateMaster({ ...EXAMPLE, intro: "one string" }), ["intro must be a list of non-empty strings"]);
+  const bad = structuredClone(EXAMPLE) as any;
+  bad.areas[0].items[0].added = { on: "2026-01-01", from: "x", pr: -1, why: "" };
+  const problems = validateMaster(bad);
+  assert.ok(problems.some((p) => p.includes("added.pr must be a positive integer")), problems.join("; "));
+  assert.ok(problems.some((p) => p.includes("added.why must be text")), problems.join("; "));
   const path = join(mkdtempSync(join(tmpdir(), "vs-intro-")), "m.json");
   writeMaster(path, { ...structuredClone(EXAMPLE), intro: ["Our words."] } as MasterFile);
   assert.deepEqual(Object.keys(JSON.parse(readFileSync(path, "utf8"))).slice(0, 3), ["schema_version", "app", "intro"]);

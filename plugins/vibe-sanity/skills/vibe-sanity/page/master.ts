@@ -104,7 +104,7 @@ export function validateMaster(raw: unknown): string[] {
       const ad = it.added;
       if (!isObj(ad) || !isText(ad.on) || !isText(ad.from)) p("added must be { on, from }");
       else if (ad.pr !== undefined && !(Number.isInteger(ad.pr) && (ad.pr as number) > 0)) p("added.pr must be a positive integer");
-      else if (ad.why !== undefined && !isText(ad.why)) p("added.why must be text");
+      if (isObj(ad) && ad.why !== undefined && !isText(ad.why)) p("added.why must be text");
     });
   });
   return out;

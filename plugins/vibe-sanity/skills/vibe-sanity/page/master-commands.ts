@@ -310,6 +310,8 @@ const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
  * where it lives, when it last changed, and each item's history.
  */
 export function masterChecklist(m: MasterFile, where: { file: string; repo?: string; updated?: string }): Checklist {
+  // Ticks are kept in the browser under this key: one per master file, never shared with another page of the same title.
+  const key = `master:${where.repo ? `${where.repo}/` : ""}${where.file}`;
   const count = masterItems(m).length;
   return {
     title: m.app,
@@ -336,6 +338,7 @@ export function masterChecklist(m: MasterFile, where: { file: string; repo?: str
     notCovered: m.not_covered?.length ? m.not_covered : undefined,
     notCoveredLabel: "Not covered (left out on purpose)",
     repo: where.repo,
+    key,
   };
 }
 
@@ -479,7 +482,10 @@ export async function cmdMaster(args: Args, agent: string): Promise<number> {
             // By default into .vibe-sanity/, which ignores itself: a page beside the file would be uncommitted work.
             let out: string;
             const flag = str(args, "output");
-            if (flag) out = resolve(flag);
+            if (flag) {
+              out = resolve(flag);
+              mkdirSync(dirname(out), { recursive: true });
+            }
             else if (home) {
               const folder = join(home, ".vibe-sanity");
               mkdirSync(folder, { recursive: true });

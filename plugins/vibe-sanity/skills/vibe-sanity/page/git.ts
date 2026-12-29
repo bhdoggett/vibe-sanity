@@ -155,7 +155,6 @@ export function worktrees(root: string): string[] | null {
   return lines && lines.filter((l) => l.startsWith("worktree ")).map((l) => l.slice("worktree ".length));
 }
 
-/** ISO committer date of a commit. */
 /**
  * When a file last changed in git: its newest commit's date (YYYY-MM-DD), or
  * null when never committed; `edited` when it has changes not committed.
@@ -166,6 +165,7 @@ export function fileUpdated(root: string, file: string): { date: string | null; 
   return { date, edited: status === null || status.length > 0 };
 }
 
+/** ISO committer date of a commit. */
 export function commitDate(root: string, sha: string): string {
   return git(root, "log", "-1", "--format=%cI", sha, "--") ?? "";
 }
