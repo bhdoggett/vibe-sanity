@@ -61,6 +61,19 @@ It writes `sections`, `not_covered` and any "Found in review" items into
 `run.json`. Check that `$CLI validate <run>` passes; if not, send the
 problems back to the reviewer.
 
+Its reply also says whether the PR could take a **simpler approach**. Settle
+that before you verify, because changing the code makes evidence out of date:
+
+- **Small, and the behaviour stays the same:** make the change and commit it,
+  then start a new run for the new commit and review that.
+- **Changes the approach or what the person gets:** ask the person first, with
+  the reviewer's reasons and what it would cost.
+- **Not worth it:** leave it, and say why.
+
+Do this once per PR: don't act on simplifications from the second review.
+Tell the person every suggestion and what you did with it when you hand over
+the page.
+
 ## 3. Verify (verifier sub-agent)
 
 Start a second sub-agent with fresh context. Give it: the path of
