@@ -113,7 +113,23 @@ $CLI set <run> <id> fail --note "Unlocking an imported doc throws: owner is null
 
 The verifier will try to reproduce it.
 
-## 5. Check
+## 5. A simpler approach
+
+Skip this in a release run. Ask whether the change could reach the same goal
+in a simpler way. Question the approach, not only the lines:
+
+- Does the codebase, the platform or a dependency it already has do this?
+- Is there a part the goal doesn't need: an option, a layer, a state, a case
+  that can't happen?
+- Would solving it in another place remove code or special cases, not add them?
+
+Report each one in your reply, not in `run.json`: it is advice, not a check.
+Give the file and line, what to do instead, what that removes, and what it
+costs or risks. List at most three, the biggest first, and only ones worth
+redoing finished work for. Style and naming don't count. If there are none,
+say "No simpler approach found": don't invent one.
+
+## 6. Check
 
 `$CLI validate <run>` must print `valid`. Then stop: don't run the checks
 yourself, and don't fix code.

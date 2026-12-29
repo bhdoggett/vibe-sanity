@@ -15,7 +15,8 @@ check with evidence, and says plainly what nobody checked.
    issue, not the implementer's chat) writes a checklist as an adversarial
    review, ranked by risk. The top 5 to 12 become checks, the rest are listed
    as **Not covered**, and bugs it spots by reading the code go in as
-   **Found in review**, failed.
+   **Found in review**, failed. It also says if the PR could reach its goal
+   in a simpler way.
 3. **A verifier** agent runs each check like a manual tester: HTTP calls,
    commands, recordings of the web or desktop app. It records evidence and
    sets statuses, can't edit the list or fix code, and can add **Found while
