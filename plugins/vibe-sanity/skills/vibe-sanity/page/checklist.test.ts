@@ -445,6 +445,8 @@ test("Not covered entries get a cover toggle only on a page that can hand them o
   assertEquals(renderHtml(list, { served: true }).includes('<li data-cover='), false);
 });
 
-test("a check's actions are centred beside its text, so they don't read as the end of a wrapped first line", () => {
-  assert.match(renderHtml(parseChecklist("# T\n## A\n- a\n")), /\.actions \{[^}]*align-self: center;[^}]*margin-left: 16px;/);
+test("a rule as tall as the check's text sets its actions apart, except on a phone, where they go below it", () => {
+  const html = renderHtml(parseChecklist("# T\n## A\n- a\n"));
+  assert.match(html, /\.actions \{[^}]*align-self: stretch;[^}]*border-left: 1px solid var\(--line\);/);
+  assert.match(html, /\.actions \{ display: none; [^}]*border-left: 0;/);
 });
