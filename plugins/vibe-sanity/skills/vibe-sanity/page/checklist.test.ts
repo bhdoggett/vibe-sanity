@@ -423,3 +423,10 @@ test("plainSteps renders steps the page cannot tick, and the not-covered label c
   assert.ok(!html.includes('<ol class="how">') && !html.includes('class="step"'));
   assertStringIncludes(html, '<summary>Not covered (no check yet) <span class="count">1</span></summary>');
 });
+
+test("the list badge has its own class, so the agent's status badge keeps its look", async () => {
+  const { readFileSync } = await import("node:fs");
+  const css = readFileSync(new URL("./page.css", import.meta.url), "utf8");
+  assert.doesNotMatch(css, /^\.badge\s*\{/m);
+  assert.match(css, /^\.list-badge\s*\{/m);
+});

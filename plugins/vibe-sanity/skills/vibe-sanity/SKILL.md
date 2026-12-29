@@ -248,7 +248,7 @@ $CLI master add --area <heading> --id <id> --text <text> [--repo <name>] ...
 $CLI master remove <id>
 $CLI master list
 $CLI master render [--output <md>]                    the list as markdown
-$CLI master render --html [--output <html>] [--no-open]   the list as a page: badged, last updated, each item's history
+$CLI master render --html [--output <html>] [--no-open]   the list as a page (default .vibe-sanity/master.html)
 $CLI master validate
 $CLI master promote <run>                             add the ticked candidates
 $CLI master refresh <run> [--repo <name>=<dir>]...    record the other repos' commits again; clear what moved

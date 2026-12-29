@@ -1,5 +1,5 @@
 /** `cli.ts master ...`: the commands that read and change the master checklist file. */
-import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { type Args, readRaw, repoFlags, runDir, writeRaw } from "./commands.ts";
 import { type Checklist, type PageState, parsePageState, renderHtml } from "./checklist.ts";
@@ -473,9 +473,19 @@ export async function cmdMaster(args: Args, agent: string): Promise<number> {
           if (args.flags.html) {
             const m = readMaster(path);
             const home = gitStateOrNone(dirname(path)).root;
-            const file = home ? relative(home, path) : basename(path);
+            // git gives the resolved root (macOS's /tmp is /private/tmp), so resolve the file too.
+            const file = home ? relative(home, realpathSync(path)) : basename(path);
             const list = masterChecklist(m, { file, repo: home ? repoName(home) : undefined, updated: lastUpdated(path, m) });
-            const out = resolve(str(args, "output") ?? join(dirname(path), "vibe-sanity.master.html"));
+            // By default into .vibe-sanity/, which ignores itself: a page beside the file would be uncommitted work.
+            let out: string;
+            const flag = str(args, "output");
+            if (flag) out = resolve(flag);
+            else if (home) {
+              const folder = join(home, ".vibe-sanity");
+              mkdirSync(folder, { recursive: true });
+              if (!existsSync(join(folder, ".gitignore"))) writeFileSync(join(folder, ".gitignore"), "*\n");
+              out = join(folder, "master.html");
+            } else out = join(dirname(path), "vibe-sanity.master.html");
             writeFileSync(out, renderHtml(list, { agent }));
             console.log(`Wrote ${out}`);
             if (!args.flags["no-open"]) openInBrowser(out);

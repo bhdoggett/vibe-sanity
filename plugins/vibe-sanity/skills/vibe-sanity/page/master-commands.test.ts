@@ -139,7 +139,7 @@ test("master render --html writes a page that says it is the master checklist, a
   let r = cli(dir, "master", "render", "--html", "--output", page, "--no-open");
   assert.equal(r.code, 0, r.err);
   let html = readFileSync(page, "utf8");
-  assert.match(html, /<p class="badge">Master sanity checklist<\/p>/);
+  assert.match(html, /<p class="list-badge">Master sanity checklist<\/p>/);
   assert.match(html, /<h1>demo<\/h1>/);
   assert.match(html, /Last updated 2026-01-01, with edits not committed/);
   assert.match(html, /1 check in 1 area/);
@@ -200,6 +200,32 @@ test("the team's own intro replaces the default one on the page and in markdown"
   assert.deepEqual(masterChecklist(m, { file: "f.json" }).intro, m.intro);
   assert.match(masterChecklist(MASTER, { file: "f.json" }).intro[0], /standing list/);
   assert.match(masterMarkdown(m), /^# demo\n\nRun before every Friday deploy\.\n\nAsk \*\*Sam\*\* for test logins\.\n\n## Core/);
+});
+
+test("master render --html by default writes into .vibe-sanity/, which git ignores, so the repo stays clean", () => {
+  const dir = withMaster();
+  spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "add", "."], { cwd: dir });
+  spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "m"], { cwd: dir });
+  const r = cli(dir, "master", "render", "--html", "--no-open");
+  assert.equal(r.code, 0, r.err);
+  assert.equal(r.out.trim(), `Wrote ${join(dir, ".vibe-sanity", "master.html")}`);
+  assert.ok(existsSync(join(dir, ".vibe-sanity", "master.html")));
+  assert.equal(spawnSync("git", ["status", "--porcelain"], { cwd: dir, encoding: "utf8" }).stdout, "");
+});
+
+test("master render --html shows the file's path in its repo when reached through a symlink", (t) => {
+  // macOS's /tmp is a symlink to /private/tmp: git gives the resolved root.
+  if (!existsSync("/tmp") || realpathSync("/tmp") === "/tmp") return t.skip("no symlinked /tmp here");
+  const dir = mkdtempSync("/tmp/vs-sym-");
+  spawnSync("git", ["init", "-q", "-b", "main"], { cwd: dir });
+  writeFileSync(join(dir, "vibe-sanity.master.json"), `${JSON.stringify(MASTER, null, 2)}\n`);
+  spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "start"], { cwd: dir });
+  const page = join(dir, "p.html");
+  const r = cli(dir, "master", "render", "--html", "--master", join(dir, "vibe-sanity.master.json"), "--output", page, "--no-open");
+  assert.equal(r.code, 0, r.err);
+  const html = readFileSync(page, "utf8");
+  assert.match(html, /<span aria-hidden="true"> \/ <\/span>vibe-sanity\.master\.json<span/);
+  assert.doesNotMatch(html, /\.\.\//);
 });
 
 const FILE = "vibe-sanity.master.json";

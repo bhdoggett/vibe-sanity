@@ -581,7 +581,7 @@ ${served ? `<div class="banner banner-stopped" id="server-stopped" role="alert" 
 }</div>
 <div class="banner banner-expiring" id="server-expiring" role="status" hidden></div>` : ""}
   <div class="head">
-    ${list.badge ? `<p class="badge">${escapeHtml(list.badge)}</p>` : ""}
+    ${list.badge ? `<p class="list-badge">${escapeHtml(list.badge)}</p>` : ""}
     ${list.meta?.length ? `<p class="meta">${list.meta.map(escapeHtml).join('<span aria-hidden="true"> / </span>')}</p>` : ""}
     <div class="title-row">
       <h1>${inline(list.title)}</h1>
