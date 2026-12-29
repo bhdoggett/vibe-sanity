@@ -67,6 +67,8 @@ export interface Item {
    */
   steps?: string[];
   agent?: AgentResult;
+  /** One muted line under the check: when it joined the master checklist, from where, and why. */
+  provenance?: string;
 }
 
 export interface Section {
@@ -85,8 +87,14 @@ export interface Checklist {
    * Undefined for a plain markdown checklist, which has no such list.
    */
   notCovered?: string[];
+  /** The collapsed list's title, when "Not covered (lower risk)" is not what it holds. */
+  notCoveredLabel?: string;
+  /** Steps as plain numbered text: for a page where ticking means something other than "tested". */
+  plainSteps?: boolean;
   /** Checks from the earlier run that no longer apply, shown collapsed like Not covered. */
   retired?: { text: string; reason: string }[];
+  /** Checks the person may add to the master checklist, ticked under `promote:<id>`. */
+  promote?: { id: string; text: string; area: string; reason: string }[];
   /**
    * What the page's browser storage is keyed by: the run folder's or the
    * markdown file's absolute path, so two checklists with the same title never
@@ -99,6 +107,8 @@ export interface Checklist {
   meta?: string[];
   /** The repo's name, added to the browser tab's title. */
   repo?: string;
+  /** A label above the title that says what kind of list this is, such as "Master sanity checklist". */
+  badge?: string;
 }
 
 const BULLET = /^(\s*)[-*]\s+(?:\[[ xX]\]\s+)?(.*)$/;
@@ -202,16 +212,18 @@ export function itemIndex(list: Checklist): IndexedItem[] {
 
 /** What the page saves per test id. */
 /** steps: the indexes of the steps marked as followed. */
-export type PageState = Record<string, { done?: boolean; skipped?: boolean; problem?: boolean; note?: string; seeded?: boolean; steps?: number[] }>;
+/** commit: on a master item's tick, the HEAD it was made on; set by serve, never by the page. */
+export type PageState = Record<string, { done?: boolean; skipped?: boolean; problem?: boolean; note?: string; seeded?: boolean; steps?: number[]; commit?: string }>;
 
 /** The page's saved state, or null when it is not one. */
 export function parsePageState(raw: unknown): PageState | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   for (const v of Object.values(raw)) {
     if (!v || typeof v !== "object") return null;
-    const { done, skipped, problem, note, seeded, steps } = v as Record<string, unknown>;
+    const { done, skipped, problem, note, seeded, steps, commit } = v as Record<string, unknown>;
     if ([done, skipped, problem, seeded].some((b) => b !== undefined && typeof b !== "boolean")) return null;
     if (note !== undefined && typeof note !== "string") return null;
+    if (commit !== undefined && (typeof commit !== "string" || !/^[0-9a-f]{7,40}$/.test(commit))) return null;
     if (steps !== undefined && !(Array.isArray(steps) && steps.every((n) => Number.isInteger(n) && n >= 0))) return null;
   }
   return raw as PageState;
@@ -370,6 +382,7 @@ export type MediaUrl = (path: string) => string;
 const PAGE_CSS = readFileSync(new URL("./page.css", import.meta.url), "utf8");
 
 interface RenderContext {
+  plainSteps?: boolean;
   media: MediaUrl;
   /** Who ran the tests, as the badges and the Done button name them. */
   agent: string;
@@ -456,9 +469,12 @@ function renderItems(items: Item[], prefix: string, ctx: RenderContext, depth = 
       <button type="button" class="note-toggle" data-key="n" aria-keyshortcuts="n" title="Add a note">Note</button>
     </div>
   </div>
+  ${item.provenance ? `<p class="provenance">${inline(item.provenance)}</p>` : ""}
   ${a ? renderAgent(a, ctx) : ""}
   ${
-    item.steps?.length
+    item.steps?.length && ctx.plainSteps
+      ? `<ol class="plain-steps">${item.steps.map((s) => `<li>${inline(s)}</li>`).join("")}</ol>`
+      : item.steps?.length
       ? `<ol class="how">${item.steps
         .map((s, n) => `<li><button type="button" class="step" aria-pressed="false" aria-label="Step ${n + 1} followed">${n + 1}</button><span>${inline(s)}</span></li>`)
         .join("")}</ol>`
@@ -472,12 +488,12 @@ function renderItems(items: Item[], prefix: string, ctx: RenderContext, depth = 
 }
 
 /** The "Not covered" list: collapsed, one bullet per check, with its count. */
-function renderNotCovered(items: string[]): string {
+function renderNotCovered(items: string[], label = "Not covered (lower risk)"): string {
   if (!items.length) {
     return `<p><strong>Not covered (lower risk):</strong> none listed by the reviewer.</p>`;
   }
   return `<details class="not-covered">
-<summary>Not covered (lower risk) <span class="count">${items.length}</span></summary>
+<summary>${escapeHtml(label)} <span class="count">${items.length}</span></summary>
 <ul>${items.map((x) => `<li>${inline(x)}</li>`).join("\n")}</ul>
 </details>`;
 }
@@ -487,6 +503,20 @@ function renderRetired(items: { text: string; reason: string }[]): string {
   return `<details class="retired">
 <summary>Retired checks <span class="count">${items.length}</span></summary>
 <ul>${items.map((x) => `<li>${inline(x.text)}: ${inline(x.reason)}</li>`).join("\n")}</ul>
+</details>`;
+}
+
+/** The candidates for the master checklist: open, unticked, and no part of the progress counts. */
+function renderPromote(items: NonNullable<Checklist["promote"]>): string {
+  return `<details class="promote" open>
+<summary>Promote to master checklist <span class="count">${items.length}</span></summary>
+<ul>${
+    items.map((x) =>
+      `<li data-promote="${escapeHtml(x.id)}">
+  <label><input type="checkbox"><span>${inline(x.text)}<small><b>${inline(x.area)}</b>: ${inline(x.reason)}</small></span></label>
+</li>`
+    ).join("\n")
+  }</ul>
 </details>`;
 }
 
@@ -503,10 +533,11 @@ export function renderHtml(
     media: opts.media ?? fileUrl,
     agent: opts.agent || "Agent",
     copyFiles: opts.copyFiles ?? process.platform === "darwin",
+    plainSteps: list.plainSteps,
   };
   const intro = [
     ...list.intro.map((p) => `<p>${inline(p)}</p>`),
-    ...(list.notCovered ? [renderNotCovered(list.notCovered)] : []),
+    ...(list.notCovered ? [renderNotCovered(list.notCovered, list.notCoveredLabel)] : []),
     ...(list.retired?.length ? [renderRetired(list.retired)] : []),
   ].join("\n");
   const sections = list.sections.map((s, i) =>
@@ -550,6 +581,7 @@ ${served ? `<div class="banner banner-stopped" id="server-stopped" role="alert" 
 }</div>
 <div class="banner banner-expiring" id="server-expiring" role="status" hidden></div>` : ""}
   <div class="head">
+    ${list.badge ? `<p class="list-badge">${escapeHtml(list.badge)}</p>` : ""}
     ${list.meta?.length ? `<p class="meta">${list.meta.map(escapeHtml).join('<span aria-hidden="true"> / </span>')}</p>` : ""}
     <div class="title-row">
       <h1>${inline(list.title)}</h1>
@@ -572,6 +604,7 @@ ${served ? `<div class="banner banner-stopped" id="server-stopped" role="alert" 
 ${intro}
 </div>
 ${sections}
+${list.promote?.length ? renderPromote(list.promote) : ""}
 </main>
 <footer class="dock${served ? "" : " static"}">
   <span class="keys" aria-hidden="true">
@@ -881,6 +914,19 @@ ${sections}
     note.addEventListener('input', () => {
       state[id] = { ...state[id], note: note.value };
       toggle.classList.toggle('has-note', !!note.value);
+      save();
+    });
+  }
+
+  // Promotion ticks are saved like the rest, under keys no test has.
+  for (const li of document.querySelectorAll('li[data-promote]')) {
+    const id = 'promote:' + li.dataset.promote;
+    const box = li.querySelector('input');
+    box.checked = !!(state[id] || {}).done;
+    li.classList.toggle('done', box.checked);
+    box.addEventListener('change', () => {
+      state[id] = { done: box.checked };
+      li.classList.toggle('done', box.checked);
       save();
     });
   }

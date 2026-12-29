@@ -306,6 +306,8 @@ test("steps are numbered lines that can be marked followed, in step with the tes
   assertEquals(parsePageState({ "0.1": { steps: [0, 1] } }), { "0.1": { steps: [0, 1] } });
   assertEquals(parsePageState({ "0.1": { steps: ["0"] } }), null);
   assertEquals(parsePageState({ "0.1": { steps: [-1] } }), null);
+  assertEquals(parsePageState({ m: { done: true, commit: "abc1234" } }), { m: { done: true, commit: "abc1234" } });
+  assertEquals(parsePageState({ m: { done: true, commit: "HEAD" } }), null);
 });
 
 test("the results name the agent that ran the tests", () => {
@@ -396,4 +398,37 @@ test("a saved page's dock is marked static and hides where its key hints do; key
   // Hidden, not absent, off the current test: a first click doesn't move the buttons under the pointer.
   assert.match(renderHtml(list), /\.actions button\[data-key\]::after \{[^}]*visibility: hidden;/);
   assertStringIncludes(renderHtml(list), "li.current > .row .actions button[data-key]::after { visibility: visible; }");
+});
+
+test("renderHtml shows the promote group with unticked boxes", () => {
+  const list = parseChecklist("# T\n## A\n- a\n");
+  const html = renderHtml({ ...list, promote: [{ id: "x", text: "Sign in `works`", area: "Log<in", reason: "used by everyone" }] }, { served: true });
+  assertStringIncludes(html, "Promote to master checklist <span class=\"count\">1</span>");
+  assert.match(html, /<li data-promote="x">\s*<label><input type="checkbox">/);
+  assertStringIncludes(html, "Sign in <code>works</code>");
+  assertStringIncludes(html, "used by everyone");
+  assertStringIncludes(html, "Log&lt;in");
+  assert.ok(html.indexOf('data-promote="x"') > html.indexOf("</section>"), "after the sections");
+  for (const none of [list, { ...list, promote: [] }]) {
+    assertEquals(renderHtml(none).includes('<details class="promote"'), false);
+  }
+});
+
+test("parsePageState accepts promotion ticks", () => {
+  assert.ok(parsePageState({ "promote:x": { done: true } }));
+});
+
+test("plainSteps renders steps the page cannot tick, and the not-covered label can be set", () => {
+  const list = parseChecklist("# T\n## A\n- t\n  - one `x`\n");
+  const html = renderHtml({ ...list, plainSteps: true, notCovered: ["Cron"], notCoveredLabel: "Not covered (no check yet)" });
+  assertStringIncludes(html, '<ol class="plain-steps"><li>one <code>x</code></li></ol>');
+  assert.ok(!html.includes('<ol class="how">') && !html.includes('class="step"'));
+  assertStringIncludes(html, '<summary>Not covered (no check yet) <span class="count">1</span></summary>');
+});
+
+test("the list badge has its own class, so the agent's status badge keeps its look", async () => {
+  const { readFileSync } = await import("node:fs");
+  const css = readFileSync(new URL("./page.css", import.meta.url), "utf8");
+  assert.doesNotMatch(css, /^\.badge\s*\{/m);
+  assert.match(css, /^\.list-badge\s*\{/m);
 });

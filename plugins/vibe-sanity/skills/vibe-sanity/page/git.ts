@@ -1,6 +1,7 @@
 /** The few git facts a run records. Every call tolerates a folder that is not a repo. */
 import { spawnSync } from "node:child_process";
-import { basename } from "node:path";
+import { realpathSync } from "node:fs";
+import { basename, isAbsolute, relative, resolve } from "node:path";
 
 function git(cwd: string, ...args: string[]): string | null {
   const r = spawnSync("git", args, { cwd, encoding: "utf8" });
@@ -23,6 +24,40 @@ export function gitState(cwd: string): GitState {
   const branch = git(root, "rev-parse", "--abbrev-ref", "HEAD") ?? "HEAD";
   const status = git(root, "status", "--porcelain", "--untracked-files=normal") ?? "";
   return { root, branch: branch === "HEAD" ? "detached" : branch, commit, dirty: status.length > 0 };
+}
+
+/** `file`'s path inside the repo at `root`, or null when it is outside it. */
+function repoRelative(root: string, file: string): string | null {
+  let full = resolve(file);
+  try {
+    full = realpathSync(full);
+  } catch {
+    // Deleted: its path as recorded.
+  }
+  const rel = relative(root, full);
+  return rel === "" || rel === ".." || rel.startsWith("../") || isAbsolute(rel) ? null : rel;
+}
+
+/** Whether the tree has uncommitted changes other than to `file`. An error counts as changed. */
+export function dirtyBeside(root: string, file: string): boolean {
+  const rel = repoRelative(root, file);
+  // Every untracked file listed: a folder holding only `file` must not count.
+  const except = rel === null ? [] : ["--", ".", `:(exclude,literal)${rel}`];
+  const out = git(root, "status", "--porcelain", "--untracked-files=all", ...except);
+  return out === null || out.length > 0;
+}
+
+/**
+ * Whether `from` is `head`, or sits behind it with nothing but `file` changed
+ * between them (committing the master file after a promotion). False on any doubt.
+ */
+export function sameBeside(root: string, from: string, head: string, file: string): boolean {
+  if (from === head) return true;
+  if (!isAncestor(root, from, head)) return false;
+  const changed = gitLines(root, "diff", "--name-only", "--no-renames", from, head);
+  if (changed === null) return false;
+  const rel = repoRelative(root, file);
+  return changed.every((f) => f === rel);
 }
 
 /** Like gitState, but for a folder that may sit outside a repo: commit "0000000" then. */
@@ -118,6 +153,16 @@ export function latestTagCommit(root: string): string | null {
 export function worktrees(root: string): string[] | null {
   const lines = gitLines(root, "worktree", "list", "--porcelain");
   return lines && lines.filter((l) => l.startsWith("worktree ")).map((l) => l.slice("worktree ".length));
+}
+
+/**
+ * When a file last changed in git: its newest commit's date (YYYY-MM-DD), or
+ * null when never committed; `edited` when it has changes not committed.
+ */
+export function fileUpdated(root: string, file: string): { date: string | null; edited: boolean } {
+  const date = git(root, "log", "-1", "--format=%cs", "--", file) || null;
+  const status = git(root, "status", "--porcelain", "--", file);
+  return { date, edited: status === null || status.length > 0 };
 }
 
 /** ISO committer date of a commit. */

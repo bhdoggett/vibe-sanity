@@ -8,11 +8,14 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, wr
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { keyId, type PageState, parsePageState, parseResults, renderHtml, resolvePath } from "./checklist.ts";
-import { commitExists, type GitState, gitState, gitStateOrNone, isAncestor, pathsDirty, repoName, resolveRef } from "./git.ts";
+import { commitExists, dirtyBeside, type GitState, gitState, gitStateOrNone, isAncestor, pathsDirty, repoName, resolveRef } from "./git.ts";
 import { checkCarried } from "./carry.ts";
+import { findMaster } from "./master.ts";
+import { blockedReasons, masterProblems, masterStartMissing, stampTicks } from "./master-check.ts";
+import { addMaster, promote } from "./master-run.ts";
 import { openPrNumber } from "./prhost.ts";
 import { buildRelease, findSources } from "./release.ts";
-import { type ReleaseStart, storeFor } from "./history.ts";
+import { type MasterStart, type ReleaseStart, storeFor } from "./history.ts";
 import { redact } from "./redact.ts";
 import {
   allRunItems,
@@ -28,6 +31,7 @@ import {
   type Report,
   reportMarkdown,
   type Run,
+  type RunItem,
   runFolderName,
   runKey,
   runToChecklist,
@@ -43,12 +47,15 @@ export const RUNS_DIR = ".vibe-sanity/runs";
 export interface Args {
   positional: string[];
   flags: Record<string, string | true>;
+  /** Every value of each valued flag, in order (`flags` keeps the last). */
+  all: Record<string, string[]>;
   /** Everything after a bare `--`. */
   rest: string[];
 }
 
-export function parseArgs(argv: string[], valued: string[]): Args {
-  const out: Args = { positional: [], flags: {}, rest: [] };
+/** `optional` flags take the next token only when it does not start with `--`; else they are `true`. */
+export function parseArgs(argv: string[], valued: string[], optional: string[] = []): Args {
+  const out: Args = { positional: [], flags: {}, all: {}, rest: [] };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--") {
@@ -57,8 +64,18 @@ export function parseArgs(argv: string[], valued: string[]): Args {
     }
     if (a.startsWith("--")) {
       const name = a.slice(2);
-      if (valued.includes(name)) out.flags[name] = argv[++i] ?? "";
-      else out.flags[name] = true;
+      if (valued.includes(name)) {
+        const v = argv[++i] ?? "";
+        out.flags[name] = v;
+        (out.all[name] ??= []).push(v);
+      } else if (optional.includes(name)) {
+        const next = argv[i + 1];
+        if (next !== undefined && !next.startsWith("--")) {
+          out.flags[name] = next;
+          (out.all[name] ??= []).push(next);
+          i++;
+        } else out.flags[name] = true;
+      } else out.flags[name] = true;
     } else out.positional.push(a);
   }
   return out;
@@ -75,7 +92,7 @@ export function runDir(path: string): string {
   return basename(full) === "run.json" ? dirname(full) : full;
 }
 
-function readRaw(dir: string): Run {
+export function readRaw(dir: string): Run {
   const file = join(dir, "run.json");
   if (!existsSync(file)) throw new Error(`No run.json in ${dir}; start one with \`cli.ts init\``);
   return JSON.parse(readFileSync(file, "utf8"));
@@ -118,17 +135,32 @@ function hasStart(dir: string): boolean {
   }
 }
 
-/** `loadRun`, then the carry-over checks for a release run; throws with every problem listed. */
+/** The master rules for a run in `dir`; [] for a run that never joined a master checklist. */
+function masterRunProblems(dir: string, run: Run): string[] {
+  try {
+    const { root } = gitStateOrNone(dir);
+    return masterProblems(dir, run, storeFor(root), root);
+  } catch (e) {
+    return run.master ? [`master items could not be checked: ${(e as Error).message}`] : [];
+  }
+}
+
+/** What only the store and git can tell: the carry-over rules and the master rules. */
+function runProblems(dir: string, run: Run): string[] {
+  return [...carriedProblems(dir, run), ...masterRunProblems(dir, run)];
+}
+
+/** `loadRun`, then the carry-over and master checks; throws with every problem listed. */
 export function loadRunChecked(dir: string): Run {
   const run = loadRun(dir);
-  const problems = carriedProblems(dir, run);
+  const problems = runProblems(dir, run);
   if (problems.length) {
     throw new Error(`${join(dir, "run.json")} is not valid (${problems.length} problem${problems.length > 1 ? "s" : ""}):\n  - ${problems.join("\n  - ")}`);
   }
   return run;
 }
 
-function writeRaw(dir: string, run: Run): void {
+export function writeRaw(dir: string, run: Run): void {
   writeFileSync(join(dir, "run.json"), JSON.stringify(run, null, 2) + "\n");
 }
 
@@ -139,7 +171,8 @@ function findItem(run: Run, id: string) {
 }
 
 function itemProblems(run: Run, dir: string, id: string): string[] {
-  return validateRun(run, { dir }).filter((p) => p.startsWith(`item ${id}:`) || p.startsWith(`item ${id} `));
+  const schema = validateRun(run, { dir }).filter((p) => p.startsWith(`item ${id}:`) || p.startsWith(`item ${id} `));
+  return [...schema, ...masterRunProblems(dir, run).filter((p) => p.startsWith(`master item ${id}:`))];
 }
 
 /** The person's saved state, keyed by item id; an older positional file is mapped through `run`. */
@@ -160,12 +193,81 @@ function dropLeftovers(dir: string): void {
   for (const file of ["page-state.json", "report.md", "finished"]) rmSync(join(dir, file), { force: true });
 }
 
+/** `--repo` values: a plain one is the repo dir; `name=dir` ones map a master repo name to a checkout. */
+export function repoFlags(args: Args): { dir?: string; given: Record<string, string> } {
+  let dir: string | undefined;
+  const given: Record<string, string> = {};
+  for (const v of args.all.repo ?? []) {
+    const i = v.indexOf("=");
+    if (i > 0) given[v.slice(0, i)] = resolve(v.slice(i + 1));
+    else dir = v;
+  }
+  return { dir, given };
+}
+
+/** What init needs to join a master: its path and the checkouts the person named. */
+interface MasterJoin {
+  path: string;
+  given: Record<string, string>;
+}
+
+/** The note init prints about a joined master: item count, and each repo that is unknown or dirty. */
+function masterNotes(run: Run, path: string, dir: string): string[] {
+  const m = run.master!;
+  const lines = [`Master checklist: ${m.ids.length} items from ${path}`];
+  for (const [name, st] of Object.entries(m.repos)) {
+    if (st.commit === undefined) {
+      lines.push(`  ${name}: no known checkout; master items using it can't pass. Fix: master link --checkout in that repo, or --repo ${name}=<dir>`);
+    } else if (st.dirty) {
+      // This repo is read again when items run; another is as recorded until refreshed.
+      lines.push(name === m.repo
+        ? `  ${name}: has uncommitted changes; commit them before the verifier runs`
+        : `  ${name}: has uncommitted changes; commit them there, then \`master refresh ${dir}\``);
+    }
+  }
+  return lines;
+}
+
 /** Creates the run folder for the current branch and commit, and prints its path. */
 export async function cmdInit(args: Args): Promise<number> {
-  const g = gitState(str(args, "repo") ?? process.cwd());
-  if (args.flags.since !== undefined) return initRelease(args, g);
+  const { dir: repoDir, given } = repoFlags(args);
+  const g = gitState(repoDir ?? process.cwd());
+
+  let join_: MasterJoin | undefined;
+  let found: string | null = null;
+  const flag = args.flags.master;
+  try {
+    found = findMaster(g.root, { flag: typeof flag === "string" ? flag : undefined, env: process.env });
+  } catch (e) {
+    if (flag !== undefined) {
+      console.error((e as Error).message);
+      return 1;
+    }
+  }
+  if (flag !== undefined) {
+    if (found === null) {
+      console.error("no master checklist found: pass --master <path>, or add vibe-sanity.master.json at the repo root");
+      return 1;
+    }
+    // Read and check the file before anything is made.
+    try {
+      addMaster(newRun({ title: "", branch: g.branch, commit: g.commit, dirty: g.dirty }), found, g.root, given);
+    } catch (e) {
+      console.error((e as Error).message);
+      return 1;
+    }
+    join_ = { path: found, given };
+  }
+
+  if (args.flags.since !== undefined) return initRelease(args, g, join_, found);
   const root = join(g.root, ".vibe-sanity");
-  const dir = join(g.root, RUNS_DIR, runFolderName(g.branch, g.commit));
+  const name = runFolderName(g.branch, g.commit);
+  const dir = join(g.root, RUNS_DIR, name);
+  if (join_ && existsSync(join(dir, "run.json"))) {
+    console.error(`run.json already exists for ${g.branch} at ${g.commit.slice(0, 7)}; remove ${dir} to start a run with the master checklist there`);
+    return 1;
+  }
+  const existed = existsSync(dir);
   mkdirSync(join(dir, "evidence"), { recursive: true });
   // Runs stay out of git unless a team decides otherwise.
   if (!existsSync(join(root, ".gitignore"))) writeFileSync(join(root, ".gitignore"), "*\n");
@@ -176,8 +278,33 @@ export async function cmdInit(args: Args): Promise<number> {
   }
   const title = str(args, "title") ?? `${g.branch} — verification`;
   dropLeftovers(dir);
-  writeRaw(dir, newRun({ title, branch: g.branch, commit: g.commit, dirty: g.dirty }));
+  let run = newRun({ title, branch: g.branch, commit: g.commit, dirty: g.dirty });
+  if (join_) {
+    const store = storeFor(g.root);
+    try {
+      let start: MasterStart;
+      ({ run, start } = addMaster(run, join_.path, g.root, join_.given));
+      store.writeMasterStart(name, start);
+      writeRaw(dir, run);
+    } catch (e) {
+      if (existed) rmSync(join(dir, "run.json"), { force: true });
+      else rmSync(dir, { recursive: true, force: true });
+      try {
+        store.removeMasterStart(name);
+      } catch {
+        // Nothing more to take back.
+      }
+      console.error(`Run not started: ${(e as Error).message}`);
+      return 1;
+    }
+  } else {
+    if (found) run.master_ref = { path: found };
+    // A master start left by a removed run of this name is not this run's.
+    storeFor(g.root).removeMasterStart(name);
+    writeRaw(dir, run);
+  }
   console.log(dir);
+  if (join_) console.error(masterNotes(run, join_.path, dir).join("\n"));
   if (g.dirty) console.error("Note: the tree has uncommitted changes; the report will say so.");
   return 0;
 }
@@ -186,7 +313,7 @@ export async function cmdInit(args: Args): Promise<number> {
  * init --since <ref>: a release run filled from the saved runs of the PRs
  * merged in <ref>..HEAD. Checks the ref before making any folder.
  */
-async function initRelease(args: Args, g: GitState): Promise<number> {
+async function initRelease(args: Args, g: GitState, master?: MasterJoin, found?: string | null): Promise<number> {
   const ref = str(args, "since") ?? "";
   if (!ref) {
     console.error("--since needs a git ref, for example the last release tag");
@@ -222,6 +349,14 @@ async function initRelease(args: Args, g: GitState): Promise<number> {
     const title = str(args, "title") ?? `${g.branch} — release since ${ref}`;
     const base = newRun({ title, branch: g.branch, commit: g.commit, dirty: g.dirty });
     ({ run, start } = buildRelease(base, dir, ref, sources, g.root));
+    if (master) {
+      let mstart: MasterStart;
+      ({ run, start: mstart } = addMaster(run, master.path, g.root, master.given));
+      store.writeMasterStart(name, mstart);
+    } else {
+      if (found) run.master_ref = { path: found };
+      store.removeMasterStart(name);
+    }
     store.writeStart(name, start);
     dropLeftovers(dir);
     writeRaw(dir, run);
@@ -232,6 +367,7 @@ async function initRelease(args: Args, g: GitState): Promise<number> {
     } else rmSync(dir, { recursive: true, force: true });
     try {
       store.removeStart(name);
+      store.removeMasterStart(name);
     } catch {
       // Nothing more to take back.
     }
@@ -252,6 +388,7 @@ async function initRelease(args: Args, g: GitState): Promise<number> {
   lines.push(`Carried ${carried} of ${start.checks.length} checks; ${start.checks.length - carried} to run again.`);
   if (sources.unmatched.length === 0) lines.push("Commits not matched to a PR: none.");
   else lines.push(`Commits not matched to a PR (${sources.unmatched.length}):`, ...sources.unmatched.map((u) => `  ${u}`));
+  if (master) lines.push(...masterNotes(run, master.path, dir));
   console.error(lines.join("\n"));
   if (g.dirty) console.error("Note: the tree has uncommitted changes; the report will say so.");
   return 0;
@@ -263,7 +400,7 @@ export function cmdValidate(args: Args): number {
   const dir = runDir(args.positional[0] ?? ".");
   const raw = readRaw(dir);
   const problems = validateRun(raw, { dir });
-  if (!problems.length) problems.push(...carriedProblems(dir, raw));
+  if (!problems.length) problems.push(...runProblems(dir, raw));
   if (!problems.length) {
     console.log(`${join(dir, "run.json")}: valid`);
     return 0;
@@ -342,9 +479,17 @@ export function cmdAdd(args: Args): number {
 
 // ---------- evidence ----------
 
+/** Evidence stamped with HEAD; in a master run, the master file alone uncommitted doesn't count as dirty. */
 function evidenceFor(dir: string, fields: Omit<Evidence, "commit" | "dirty">): Evidence {
   const g = gitStateOrNone(dir);
-  return { ...fields, commit: g.commit, ...(g.dirty ? { dirty: true } : {}) };
+  let masterPath: string | undefined;
+  try {
+    masterPath = readRaw(dir).master?.path;
+  } catch {
+    // No readable run: plain dirtiness.
+  }
+  const dirty = g.dirty && (masterPath === undefined || !g.root || dirtyBeside(g.root, masterPath));
+  return { ...fields, commit: g.commit, ...(dirty ? { dirty: true } : {}) };
 }
 
 /** Adds evidence to an item, or prints it when no item is named. Refuses evidence that is itself invalid. */
@@ -523,12 +668,23 @@ export function repoOf(dir: string): string | undefined {
   }
 }
 
+/** What a report needs from the disk and git, read now: a repo can move while the page is open. */
+export function reportOpts(dir: string, run: Run, repo?: string) {
+  const { root } = gitStateOrNone(dir);
+  return {
+    repo,
+    root,
+    blocked: (item: RunItem, tick?: { commit?: string }) => blockedReasons(run, item, root, tick),
+    startMissing: masterStartMissing(dir, run),
+  };
+}
+
 /** Writes report.md. `known` saves the git lookups when the caller has them. */
 /** `repo` may be passed in, looked up once; git state is always read now, so the report notes a moved HEAD. */
 function writeReport(dir: string, run: Run, state: PageState, known?: { repo?: string }): string {
   const g = gitStateOrNone(dir);
   const repo = known ? known.repo : repoOf(dir);
-  const md = reportMarkdown(buildReport(run, state, g.commit, g.dirty, { repo }));
+  const md = reportMarkdown(buildReport(run, state, g.commit, g.dirty, reportOpts(dir, run, repo)));
   writeFileSync(join(dir, "report.md"), md);
   return md;
 }
@@ -794,11 +950,21 @@ async function serveRun(dir: string, args: Args, agent: string, servingFile: str
     save: async (state, finished) => {
       // Keyed by item id; a page still sending positions (an old tab) is mapped.
       const fresh = current();
-      const byId = pageStateForRun(fresh, state);
+      // A master item's tick holds on the commit it was made on: HEAD now, for a new one.
+      const byId = stampTicks(fresh, pageStateForRun(fresh, state), readState(dir, fresh), gitStateOrNone(dir).commit);
       writeFileSync(join(dir, "page-state.json"), JSON.stringify({ ...byId }, null, 2));
       if (finished) writeFileSync(join(dir, "finished"), new Date().toISOString() + "\n");
       writeReport(dir, fresh, byId, { repo });
-      if (finished) saveOrWarn(dir);
+      if (finished) {
+        // After the report: promoting may change a file in this repo.
+        const master = fresh.master?.path ?? fresh.master_ref?.path;
+        try {
+          if (master) promote(dir, fresh, byId, master, g.root, pr);
+        } catch (e) {
+          console.error(`Note: nothing was promoted to the master checklist: ${(e as Error).message}`);
+        }
+        saveOrWarn(dir);
+      }
     },
   });
   if (how === "gone") {
@@ -806,7 +972,8 @@ async function serveRun(dir: string, args: Args, agent: string, servingFile: str
     return 1;
   }
   const end = gitStateOrNone(dir);
-  console.log(serveSummary(how, buildReport(current(), readState(dir, run), end.commit, end.dirty).counts, join(dir, "report.md")));
+  const last = current();
+  console.log(serveSummary(how, buildReport(last, readState(dir, last), end.commit, end.dirty, reportOpts(dir, last)).counts, join(dir, "report.md")));
   return 0;
 }
 

@@ -123,6 +123,18 @@ header {
 /* Repo, PR or branch, commit and date, above the title. */
 .meta { margin: 0 0 8px; font: 500 13px var(--mono); color: var(--muted); overflow-wrap: anywhere; }
 .meta span { color: var(--faint); }
+.list-badge {
+  display: inline-block;
+  margin: 0 0 10px;
+  padding: 3px 10px;
+  border: 1px solid var(--agent);
+  border-radius: 999px;
+  font: 600 12px var(--sans);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--agent);
+}
+.provenance { margin: -4px 0 8px 60px; font: 400 12px var(--sans); color: var(--muted); overflow-wrap: anywhere; }
 .title-row { display: flex; align-items: baseline; gap: 16px; flex-wrap: wrap; }
 h1 {
   margin: 0;
@@ -199,6 +211,14 @@ main { max-width: 860px; margin: 0 auto; padding: 22px 24px 120px; }
 .not-covered li::before, .retired li::before { content: none; }
 .not-covered li, .retired li { margin: 0 0 4px; }
 
+/* Candidates for the master checklist, after the sections. */
+.promote { margin: 30px 0 0; }
+.promote summary { cursor: pointer; font-weight: 600; width: fit-content; }
+.promote summary .count { margin-left: 4px; }
+.promote ul { margin-top: 6px; border-top: 1px solid var(--line); }
+.promote li { border-bottom: 1px solid var(--hair); border-radius: 0; padding: 10px 10px 10px 30px; }
+.promote small { display: block; color: var(--muted); font-size: 13px; }
+
 /* Sections: a heading row that folds the section shut, then a ruled list. */
 section { margin: 30px 0 0; }
 .section-head {
@@ -251,6 +271,7 @@ li.current::before {
 }
 li.current > ul { padding-bottom: 6px; }
 li.folded > ul, li.folded > ol.how { display: none; }
+li.folded > ol.plain-steps { display: none; }
 
 .row { display: flex; align-items: flex-start; gap: 6px; padding: 10px 10px 10px 4px; }
 .fold {
@@ -286,6 +307,8 @@ ol.how li:hover .step { border-color: var(--muted); color: var(--muted); }
 ol.how li.followed { color: var(--faint); }
 /* Hidden with done tests. */
 ol.how li.gone { display: none; }
+ol.plain-steps { margin: -2px 0 10px 54px; padding-left: 20px; font-size: 13px; color: var(--muted); }
+ol.plain-steps li { padding: 3px 0; }
 ol.how li.followed .step { border-color: var(--done); background: var(--done); color: var(--on-accent); }
 
 /* A round box: empty, a tick, a bang for a problem, a dash for skipped. */
@@ -306,8 +329,8 @@ input[type=checkbox] {
 }
 input[type=checkbox]:hover { box-shadow: inset 0 0 0 1.5px var(--muted); }
 input[type=checkbox]::after { font: 700 11px/1 var(--sans); color: var(--on-accent); }
-li.done > .row input { background: var(--done); box-shadow: none; }
-li.done > .row input::after { content: "\2713"; }
+.promote li.done input, li.done > .row input { background: var(--done); box-shadow: none; }
+.promote li.done input::after, li.done > .row input::after { content: "\2713"; }
 li.problem > .row input { background: var(--problem); box-shadow: none; }
 li.problem > .row input::after { content: "!"; font-size: 12px; }
 li.skipped > .row input { background: var(--skipped); box-shadow: none; }

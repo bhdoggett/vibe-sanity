@@ -11,7 +11,7 @@ import type { HistoryStore, ReleaseStart, SavedRunInfo, StartCheck } from "./his
 import type { PageState } from "./checklist.ts";
 import { detectHost, hostFor, matchPrs } from "./prhost.ts";
 import { allRunItems, insideRun, sha256File } from "./run.ts";
-import type { Run, RunItem } from "./run.ts";
+import type { Retired, Run, RunItem } from "./run.ts";
 
 export interface SourcePr {
   number?: number;
@@ -195,6 +195,44 @@ function newestEvidenceCommit(item: RunItem, root: string): string {
   return best;
 }
 
+/** A PR check that was merged into a master item, as an unrun item again. */
+function unmerged(r: Retired): RunItem {
+  return {
+    id: r.id,
+    text: r.text,
+    ...(r.steps ? { steps: [...r.steps] } : {}),
+    origin: "review",
+    ...(r.surface ? { surface: r.surface } : {}),
+    ...(r.risk ? { risk: r.risk } : {}),
+    ...(r.paths ? { paths: [...r.paths] } : {}),
+    evidence: [],
+  };
+}
+
+/**
+ * One PR's snapshots (oldest first) as release sources: no master items, and
+ * each check merged into a master item put back, unrun. Older copies of such a
+ * check are dropped, so no earlier result of it is carried.
+ */
+function prChecks(snaps: Sources["runs"]): Sources["runs"] {
+  const gone = new Set<string>(); // merged into a master item by a newer snapshot
+  return [...snaps]
+    .reverse()
+    .map((s) => {
+      const all = allRunItems(s.run);
+      // The master file's ids, and the run's own: an id collision renames a master item to "<id>-master".
+      const masterIds = [...(s.run.master?.ids ?? []), ...all.filter((it) => it.origin === "master").map((it) => it.id)];
+      const back = (s.run.retired ?? [])
+        .filter((r) => r.merged_into !== undefined && masterIds.includes(r.merged_into))
+        .filter((r) => !gone.has(r.id) && !all.some((it) => it.id === r.id))
+        .map(unmerged);
+      const items = [...all.filter((it) => it.origin !== "master" && !gone.has(it.id)), ...back];
+      for (const it of back) gone.add(it.id);
+      return { ...s, run: { ...s.run, sections: [{ heading: "Checks", items }] } };
+    })
+    .reverse();
+}
+
 /** Fills a release run from the sources, and the starting set to keep in the store. */
 export function buildRelease(base: Run, runDir: string, since: string, sources: Sources, root: string): { run: Run; start: ReleaseStart } {
   const run: Run = { ...structuredClone(base), since, sections: [], not_covered: [] };
@@ -203,7 +241,7 @@ export function buildRelease(base: Run, runDir: string, since: string, sources: 
   const used = new Set<string>();
 
   for (const pr of sources.prs) {
-    const snaps = sources.runs.filter((r) => r.pr === pr);
+    const snaps = prChecks(sources.runs.filter((r) => r.pr === pr));
     if (snaps.length === 0) continue;
     for (const s of snaps) {
       for (const line of s.run.not_covered ?? []) {
@@ -277,6 +315,7 @@ export function buildRelease(base: Run, runDir: string, since: string, sources: 
         carried: carry,
       });
     }
+    if (items.length === 0) continue; // nothing to collect from this PR: add no section for it
     run.sections.push({ heading: pr.number !== undefined ? `PR #${pr.number}: ${pr.title}` : pr.branch, items });
   }
   return { run, start: { since, head, checks } };

@@ -4,10 +4,12 @@ import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { renderHtml } from "./checklist.ts";
+import { blockedReasons } from "./master-check.ts";
 import {
   buildReport,
   commitMark,
   type Evidence,
+  pageStateForRun,
   reportMarkdown,
   type Run,
   type RunItem,
@@ -490,4 +492,125 @@ test("page: a run's items are keyed by id; a markdown checklist's by position", 
   assert.ok(!html.includes('data-id="0.0"'));
   // The browser's unsaved copy is replayed whatever the keys are.
   assert.ok(html.includes("KEY + ':unsaved'"));
+});
+
+test("master fields validate", () => {
+  const ok = makeRun([item("m", { origin: "master", repo: "app", uses: ["login"] }), item("r", { master_candidate: { area: "Login", reason: "new flow" } })], {
+    master: { path: "/m.md", sha256: "ab", app: "App", ids: ["m"], repo: "app", repos: { app: { dir: "/a", commit: C1, dirty: false }, api: {} } },
+    master_ref: { path: "/m.md" },
+    promoted: ["x"],
+    retired: [{ id: "o", text: "t", reason: "r", steps: ["s"], surface: "ui", risk: "low", paths: ["a/**"] }],
+  });
+  assert.deepEqual(validateRun(ok, { dir: runDirWith(), files: false }), []);
+  const bad = makeRun([item("m", { origin: "master", master_candidate: { reason: "x" } as any, carried: { run: "r", branch: "b", commit: C1 } })]);
+  const p = validateRun(bad, { dir: runDirWith(), files: false });
+  assert.ok(p.some((x) => x.startsWith("item m: master_candidate")));
+  assert.ok(p.includes("item m: a master item is never carried; it always runs fresh in this run"));
+  // A master item is in the master file already: it can't be a candidate.
+  const cand = makeRun([item("m", { origin: "master", master_candidate: { area: "A", reason: "x" } })]);
+  assert.ok(validateRun(cand, { dir: runDirWith(), files: false }).includes("item m: master_candidate is only for the run's own items; a master item is in the master file already"));
+});
+
+test("a run holding only master items is not reviewed yet; a retired item counts as reviewed", () => {
+  const master = { path: "/m.md", sha256: "ab", app: "App", ids: ["m"], repo: "app", repos: { app: {} } };
+  const only = makeRun([item("m", { origin: "master" })], { master });
+  assert.deepEqual(problems(only), ["run: no items: the reviewer has not written the checklist yet"]);
+  const retired = makeRun([item("m", { origin: "master" })], { master, retired: [{ id: "o", text: "t", reason: "same as m", merged_into: "m" }] });
+  assert.deepEqual(problems(retired), []);
+  assert.deepEqual(problems(makeRun([item("m", { origin: "master" }), item("r")], { master })), []);
+});
+
+test("the page and report label master items", () => {
+  const run = makeRun([item("m", { origin: "master" })]);
+  assert.match(runToChecklist(run, "/run", C1).sections[0].items[0].text, /^\*\*Master:\*\*/);
+  assert.match(reportMarkdown(buildReport(run, {}, C1, false)), /^- \*\*Master:\*\*/m);
+});
+
+test("retired fields validate like item fields", () => {
+  const retired = [{ id: "o", text: "t", reason: "r", steps: [""], surface: "web", risk: "huge", paths: "a/**" }];
+  const p = validateRun(makeRun([], { since: "v1", retired: retired as any }), { dir: runDirWith(), files: false });
+  assert.ok(p.includes("retired o: steps must be a list of text"));
+  assert.ok(p.some((x) => x.startsWith("retired o: surface must be one of")));
+  assert.ok(p.includes("retired o: risk must be high, medium or low"));
+  assert.ok(p.includes("retired o: paths must be a list of git pathspecs (non-empty text)"));
+});
+
+const master = (repos: NonNullable<Run["master"]>["repos"]): Run["master"] => ({
+  path: "/a/vibe-sanity.master.json",
+  sha256: "abcdef0123456789".repeat(4),
+  app: "Acme",
+  ids: ["m1", "m2", "m3"],
+  repo: "web",
+  repos,
+});
+
+const masterItem = (id: string, extra: Partial<RunItem> = {}) => item(id, { origin: "master", ...extra });
+
+test("report counts master items and names repo commits", () => {
+  const run = makeRun([
+    item("a", { status: "pass", evidence: [ev("http")] }),
+    masterItem("m1", { status: "pass", evidence: [ev("http")] }),
+    masterItem("m2", { status: "fail", evidence: [ev("http")] }),
+    masterItem("m3"),
+  ], { master: master({ web: { dir: "/w", commit: C1, dirty: false }, api: {} }) });
+  const md = reportMarkdown(buildReport(run, {}, C1, false));
+  assert.ok(md.includes("Master checklist (Acme): 1 of 3 passed, 1 failed, 1 need a person."), md);
+  // Never the absolute path: share posts this on the PR.
+  assert.ok(md.includes("Master file `vibe-sanity.master.json` (sha256 `abcdef012345`); repos: web `1111111`, api unknown"), md);
+  assert.ok(!md.includes("/a/"), md);
+  const at = (root: string) => reportMarkdown(buildReport(run, {}, C1, false, { root }));
+  assert.ok(at("/").includes("Master file `a/vibe-sanity.master.json`"), "relative inside the repo");
+  assert.ok(at("/b").includes("Master file `vibe-sanity.master.json`"), "name only outside it");
+  assert.ok(!at("/b").includes("/a/"));
+  assert.ok(md.indexOf("Master checklist (Acme)") > md.indexOf("not covered"), "after the bold summary");
+  assert.ok(!md.includes("starting set is missing"));
+  assert.ok(reportMarkdown(buildReport(run, {}, C1, false, { startMissing: true })).includes("starting set is missing"));
+  const dirty = makeRun([masterItem("m1")], { master: master({ web: { dir: "/w", commit: C2, dirty: true } }) });
+  assert.ok(reportMarkdown(buildReport(dirty, {}, C1, false)).includes("web `2222222` (dirty)"));
+  assert.ok(!reportMarkdown(buildReport(makeRun([item("a")]), {}, C1, false)).includes("Master checklist"));
+});
+
+test("a person's tick on a blocked master item needs a person", () => {
+  const run = makeRun([masterItem("m1", { repo: "api" })], { master: master({ web: {}, api: {} }) });
+  const blocked = (it: RunItem) => blockedReasons(run, it, "/nonexistent");
+  const rep = buildReport(run, { m1: { done: true } }, C1, false, { blocked });
+  assert.equal(rep.items[0].bucket, "needs_person");
+  assert.equal(rep.items[0].decidedBy, "person: checked, but repo api unknown");
+  assert.equal(rep.counts.person_checked, 0);
+  assert.ok(reportMarkdown(rep).includes("person: checked, but repo api unknown; verifier: not run"));
+  // A problem or a skip is the person's to say, blocked or not.
+  assert.equal(buildReport(run, { m1: { problem: true } }, C1, false, { blocked }).items[0].bucket, "failed");
+});
+
+test("a verifier pass whose repo moved since is not reported as passed", () => {
+  const run = makeRun([masterItem("m1", { status: "pass", evidence: [ev("http")] })], { master: master({ web: {} }) });
+  const rep = buildReport(run, {}, C1, false, { blocked: () => ["web moved from 1111111 to 2222222"] });
+  assert.equal(rep.items[0].bucket, "needs_person");
+  assert.equal(rep.items[0].decidedBy, "verifier: pass, but repo web moved from 1111111 to 2222222");
+});
+
+test("an unticked or note-only state on a held pass is not reported as checked", () => {
+  const run = makeRun([masterItem("m1", { status: "pass", evidence: [ev("http")] })], { master: master({ web: {} }) });
+  for (const m1 of [{ done: false }, { note: "hm" }]) {
+    const rep = buildReport(run, { m1 }, C1, false, { blocked: () => ["web unknown"] });
+    assert.equal(rep.items[0].decidedBy, "verifier: pass, but repo web unknown");
+  }
+});
+
+test("promotion ticks don't change the report", () => {
+  const run = makeRun([item("x", { status: "pass", evidence: [ev("http")] })]);
+  const state = { "promote:x": { done: true } };
+  assert.deepEqual(buildReport(run, state, C1, false).counts, buildReport(run, {}, C1, false).counts);
+  // Kept in the state, which promotion reads, and no bar to reading an old positional one.
+  assert.deepEqual(pageStateForRun(run, state), state);
+  assert.deepEqual(pageStateForRun(run, { "0.0": { done: true }, ...state }), { x: { done: true }, ...state });
+});
+
+test("runToChecklist lists candidates not yet promoted, when there is a master file", () => {
+  const cand = { area: "Login", reason: "every release" };
+  const items = [item("x", { master_candidate: cand }), item("y", { master_candidate: cand }), item("z")];
+  const list = (extra: Partial<Run>) => runToChecklist(makeRun(items, extra), "/r", C1).promote;
+  assert.deepEqual(list({ master_ref: { path: "/m.json" }, promoted: ["y"] }), [{ id: "x", text: "Check x", ...cand }]);
+  assert.equal(list({ master: master({}) })?.length, 2);
+  assert.equal(list({}), undefined);
 });

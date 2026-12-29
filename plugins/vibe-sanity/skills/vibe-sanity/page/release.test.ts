@@ -146,7 +146,7 @@ test("findSources with GitHub: both squash-merged PRs, their runs, no old or rel
   const { lock, menu } = savePrRuns(store, r);
   // A reused branch name from before v1, and a release run on the same branch: never sources.
   const old = saveSnapshot(store, snapRun("feat/menu", r.base, [{ id: "old-check", text: "Old", origin: "review", evidence: [] }], { created_at: "2020-01-01T00:00:00.000Z" }));
-  const rel = saveSnapshot(store, snapRun("feat/lock", r.base, [{ id: "rel-only", text: "Release", origin: "review", evidence: [] }], { since: "v0" }));
+  const rel = saveSnapshot(store, snapRun("feat/lock", r.base, [{ id: "rel-only", text: "Release", origin: "review", evidence: [] }], { since: "v0", created_at: new Date(Date.now() + 1000).toISOString() }));
 
   const s = await findSources(r.root, git(r.root, "rev-parse", "v1"), r.head, store, { ...NO_HOST_ENV, VIBE_SANITY_GH: r.gh });
   assert.deepEqual(s.prs.map((p) => [p.number, p.title, p.branch, p.sha]), [
@@ -656,7 +656,7 @@ test("init --since keeps a PR verified before the since commit but merged after 
   // Verified an hour before v1 was tagged; merged after.
   saveSnapshot(store, snapRun("feat", F, [{ id: "f-works", text: "F works", origin: "review", status: "pass", paths: ["src/f.ts"], evidence: [logEv("f.log", "ok\n", F)] }], { created_at: before }), { "f.log": "ok\n" });
   // A snapshot whose commit is not in this repo still falls back to the date.
-  saveSnapshot(store, snapRun("feat", "d".repeat(40), [{ id: "gone", text: "Gone", origin: "review", evidence: [] }], { created_at: before }));
+  saveSnapshot(store, snapRun("feat", "d".repeat(40), [{ id: "gone", text: "Gone", origin: "review", evidence: [] }], { created_at: new Date(v1Time - 7200_000).toISOString() }));
 
   const res = cli(root, { VIBE_SANITY_DATA: data }, "init", "--since", "v1");
   assert.equal(res.code, 0, res.err);
@@ -786,4 +786,123 @@ test("a check a person marked as a problem comes into a release run to run again
       assert.match(problems[0], /a person marked it as a problem/);
     }
   }
+});
+
+test("init --since <ref> --master has both release sections and master sections", () => {
+  const r = githubRepo();
+  const data = mkdtempSync(join(tmpdir(), "vs-data-"));
+  const store = storeFor(r.root, { VIBE_SANITY_DATA: data });
+  savePrRuns(store, r);
+  const master = {
+    schema_version: 1, app: "demo", repos: [{ name: "demo" }],
+    areas: [{ heading: "Core", items: [{ id: "lock-route", text: "Master lock", added: { on: "2026-01-01", from: "bootstrap" } }] }],
+  };
+  const file = join(mkdtempSync(join(tmpdir(), "vs-m-")), "m.json");
+  writeFileSync(file, JSON.stringify(master));
+  const res = cli(r.root, { VIBE_SANITY_DATA: data, VIBE_SANITY_GH: r.gh, VIBE_SANITY_CONFIG: mkdtempSync(join(tmpdir(), "vs-c-")) }, "init", "--since", "v1", "--master", file);
+  assert.equal(res.code, 0, res.err);
+  assert.match(res.err, /Master checklist: 1 items/);
+  const run = JSON.parse(readFileSync(join(res.out.trim(), "run.json"), "utf8"));
+  const headings: string[] = run.sections.map((s: { heading: string }) => s.heading);
+  assert.ok(headings.length > 1 && headings[headings.length - 1] === "Master: Core");
+  assert.ok(headings.slice(0, -1).every((h) => !h.startsWith("Master")));
+  // The master id collided with a release item: renamed in the run, original kept.
+  const ids = allRunItems(run).map((i) => i.id);
+  assert.ok(ids.includes("lock-route-master"));
+  assert.deepEqual(run.master.ids, ["lock-route"]);
+  const start = storeFor(r.root, { VIBE_SANITY_DATA: data }).readMasterStart(runFolderName("main", r.head));
+  assert.deepEqual(start?.items[0].id, "lock-route-master");
+  assert.equal(start?.items[0].master_id, "lock-route");
+});
+
+// ---- master items ----
+
+const masterMeta = (ids: string[]): Run["master"] => ({ path: "/m.md", sha256: "ab", app: "App", ids, repo: "app", repos: { app: {} } });
+
+/** Builds a release run over githubRepo from the runs saved for feat/lock and feat/menu. */
+async function releaseOf(r: ReturnType<typeof githubRepo>, store: HistoryStore) {
+  const s = await findSources(r.root, git(r.root, "rev-parse", "v1"), r.head, store, { ...NO_HOST_ENV, VIBE_SANITY_GH: r.gh });
+  const base = newRun({ title: "Release", branch: "main", commit: r.head, dirty: false });
+  return buildRelease(base, mkdtempSync(join(tmpdir(), "vs-out-")), "v1", s, r.root);
+}
+
+test("master items in saved runs are not collected", async () => {
+  const r = githubRepo();
+  const store = newStore();
+  const log = "ok\n";
+  saveSnapshot(
+    store,
+    snapRun(
+      "feat/lock",
+      r.L,
+      [
+        { id: "lock-route", text: "Lock route", origin: "review", evidence: [] },
+        { id: "login", text: "Master login", origin: "master", status: "pass", paths: ["README"], evidence: [logEv("m.log", log, r.L)] },
+      ],
+      { master: masterMeta(["login"]) },
+    ),
+    { "m.log": log },
+  );
+  saveSnapshot(store, snapRun("feat/menu", r.M, [{ id: "signup", text: "Master signup", origin: "master", evidence: [] }], { master: masterMeta(["signup"]) }));
+  const { run, start } = await releaseOf(r, store);
+  assert.deepEqual(allRunItems(run).map((i) => i.id), ["lock-route"]);
+  assert.deepEqual(start.checks.map((c) => c.id), ["lock-route"]);
+  assert.deepEqual(run.sections.map((x) => x.heading), ["PR #7: Lock"], "no empty section for a PR with only master items");
+});
+
+test("a PR check merged into a master item is collected back without a status", async () => {
+  const r = githubRepo();
+  const store = newStore();
+  const log = "ok\n";
+  // An older run passed the check; the newer one merged it into a master item.
+  saveSnapshot(
+    store,
+    snapRun("feat/lock", r.L, [{ id: "lock-login", text: "Old wording", origin: "review", status: "pass", paths: ["README"], evidence: [logEv("o.log", log, r.L)] }], {
+      created_at: "2999-01-01T00:00:00.000Z",
+    }),
+    { "o.log": log },
+  );
+  // On a newer commit, so it is the newer snapshot.
+  saveSnapshot(
+    store,
+    snapRun("feat/lock", r.S7, [{ id: "login", text: "Master login", origin: "master", evidence: [] }], {
+      created_at: "2999-01-02T00:00:00.000Z",
+      master: masterMeta(["login"]),
+      retired: [
+        { id: "lock-login", text: "Lock then log in", reason: "merged", merged_into: "login", steps: ["Log in"], surface: "ui", risk: "high", paths: ["README"] },
+        { id: "not-master", text: "Merged elsewhere", reason: "duplicate", merged_into: "lock-route" },
+        { id: "gone", text: "Removed", reason: "feature removed" },
+      ],
+    }),
+  );
+  const { run, start } = await releaseOf(r, store);
+  assert.deepEqual(allRunItems(run), [
+    { id: "lock-login", text: "Lock then log in", steps: ["Log in"], origin: "review", surface: "ui", risk: "high", paths: ["README"], evidence: [] },
+  ]);
+  assert.deepEqual(start.checks.map((c) => [c.id, c.saved_id, c.text, c.carried]), [["lock-login", "lock-login", "Lock then log in", false]]);
+});
+
+test("a check merged into a master item renamed by an id collision is collected back", async () => {
+  const r = githubRepo();
+  const store = newStore();
+  const log = "ok\n";
+  saveSnapshot(
+    store,
+    snapRun("feat/lock", r.L, [{ id: "lock-login", text: "Lock then log in", origin: "review", status: "pass", paths: ["README"], evidence: [logEv("o.log", log, r.L)] }], {
+      created_at: "2999-01-01T00:00:00.000Z",
+    }),
+    { "o.log": log },
+  );
+  // The master file's id "login" was taken, so the run's master item is "login-master".
+  saveSnapshot(
+    store,
+    snapRun("feat/lock", r.S7, [{ id: "login-master", text: "Master login", origin: "master", evidence: [] }], {
+      created_at: "2999-01-02T00:00:00.000Z",
+      master: masterMeta(["login"]),
+      retired: [{ id: "lock-login", text: "Lock then log in", reason: "merged", merged_into: "login-master" }],
+    }),
+  );
+  const { run, start } = await releaseOf(r, store);
+  assert.deepEqual(allRunItems(run), [{ id: "lock-login", text: "Lock then log in", origin: "review", evidence: [] }]);
+  assert.deepEqual(start.checks.map((c) => [c.id, c.carried]), [["lock-login", false]]);
 });

@@ -15,7 +15,7 @@
  */
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
-import { extname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { AgentResult, Checklist, Item, PageState } from "./checklist.ts";
 import { redact } from "./redact.ts";
 
@@ -26,7 +26,7 @@ export const STATUSES = ["pass", "fail", "covered", "blocked", "needs_human", "s
 export type Status = (typeof STATUSES)[number];
 
 /** Where an item came from. */
-export const ITEM_ORIGINS = ["review", "found-in-review", "found-while-verifying"] as const;
+export const ITEM_ORIGINS = ["review", "found-in-review", "found-while-verifying", "master"] as const;
 export type ItemOrigin = (typeof ITEM_ORIGINS)[number];
 
 export const EVIDENCE_KINDS = ["http", "recording", "screenshot", "command", "log", "code", "test"] as const;
@@ -78,6 +78,19 @@ export interface RunItem {
   paths?: string[];
   /** Set when the check was carried over from an earlier run instead of run again. */
   carried?: Carried;
+  /** For a master item: the repo (name in `master.repos`) whose checkout it runs against. */
+  repo?: string;
+  /** For a master item: the other repos (names in `master.repos`) the check also runs through. */
+  uses?: string[];
+  /** A check worth adding to the master file, for the person to approve. */
+  master_candidate?: { area: string; reason: string };
+}
+
+/** What a master run knows of one repo's checkout. Empty means unknown. */
+export interface MasterRepoState {
+  dir?: string;
+  commit?: string;
+  dirty?: boolean;
 }
 
 /** Where a carried check was last checked. */
@@ -94,6 +107,11 @@ export interface Retired {
   text: string;
   reason: string;
   merged_into?: string;
+  /** Kept so a merged PR's check can be collected back. */
+  steps?: string[];
+  surface?: Surface;
+  risk?: "high" | "medium" | "low";
+  paths?: string[];
 }
 
 export interface RunSection {
@@ -129,6 +147,12 @@ export interface Run {
   since?: string;
   /** Checks from the earlier run that were dropped, with the reason. */
   retired?: Retired[];
+  /** For a run that joined a master checklist. `repo` is this run's own repo's name in `repos`. */
+  master?: { path: string; sha256: string; app: string; ids: string[]; repo: string; repos: Record<string, MasterRepoState> };
+  /** The master file this run points at, without having joined its items. */
+  master_ref?: { path: string };
+  /** Ids of master candidates already written to the master file. */
+  promoted?: string[];
 }
 
 export interface ValidateOptions {
@@ -138,7 +162,7 @@ export interface ValidateOptions {
   files?: boolean;
 }
 
-const ID = /^[a-z0-9][a-z0-9-]*$/;
+export const ID = /^[a-z0-9][a-z0-9-]*$/;
 const SHA = /^[0-9a-f]{7,40}$/;
 const RECORDING_EXT = [".gif", ".mp4", ".webm"];
 const SCREENSHOT_EXT = [".png", ".jpg", ".jpeg", ".webp"];
@@ -182,6 +206,18 @@ export function validateRun(raw: unknown, opts: ValidateOptions): string[] {
     p("run", "not_covered entries must be non-empty text");
   }
   if (run.since !== undefined && !isText(run.since)) p("run", "since must be the git ref the release run started from");
+  // The fields a retired entry keeps from its item, checked the same way for both.
+  const checkItemFields = (it: any, at: string) => {
+    if (it.steps !== undefined && (!Array.isArray(it.steps) || it.steps.some((x: unknown) => !isText(x)))) {
+      p(at, "steps must be a list of text");
+    }
+    if (it.risk !== undefined && !["high", "medium", "low"].includes(it.risk)) p(at, "risk must be high, medium or low");
+    if (it.surface !== undefined && !SURFACES.includes(it.surface)) p(at, `surface must be one of ${SURFACES.join(", ")}`);
+    if (it.paths !== undefined && (!Array.isArray(it.paths) || it.paths.some((x: unknown) => !isText(x)))) {
+      p(at, "paths must be a list of git pathspecs (non-empty text)");
+    }
+  };
+  const textList = (v: unknown) => Array.isArray(v) && v.every((x) => isText(x));
   if (
     run.retired !== undefined &&
     (!Array.isArray(run.retired) ||
@@ -190,6 +226,22 @@ export function validateRun(raw: unknown, opts: ValidateOptions): string[] {
   ) {
     p("run", "retired entries need id, text and reason");
   }
+  for (const r of Array.isArray(run.retired) ? (run.retired as any[]) : []) {
+    if (r && typeof r === "object") checkItemFields(r, `retired ${r.id}`);
+  }
+  const m = run.master as any;
+  if (m !== undefined) {
+    const okRepos = m && typeof m.repos === "object" && m.repos !== null && !Array.isArray(m.repos) &&
+      Object.values(m.repos).every((v: any) => v && typeof v === "object" && !Array.isArray(v) &&
+        (v.dir === undefined || typeof v.dir === "string") && (v.commit === undefined || typeof v.commit === "string") &&
+        (v.dirty === undefined || typeof v.dirty === "boolean"));
+    if (!m || typeof m !== "object" || !isText(m.path) || !isText(m.sha256) || !isText(m.app) || !textList(m.ids) || !isText(m.repo) || !okRepos) {
+      p("run", "master needs path, sha256, app, ids, repo and repos");
+    }
+  }
+  const mr = run.master_ref as any;
+  if (mr !== undefined && (!mr || typeof mr !== "object" || !isText(mr.path))) p("run", "master_ref needs a path");
+  if (run.promoted !== undefined && !textList(run.promoted)) p("run", "promoted must be a list of item ids");
   if (!Array.isArray(run.sections)) {
     p("run", "sections must be an array");
     return problems;
@@ -205,23 +257,26 @@ export function validateRun(raw: unknown, opts: ValidateOptions): string[] {
     if (!isText(s.heading)) p(where, "heading is required");
     if (!Array.isArray(s.items)) return p(where, "items must be an array");
     s.items.forEach((it: any, ii: number) => {
-      count++;
+      // Master items come from the master file, not the reviewer.
+      if (it?.origin !== "master") count++;
       const at = isText(it?.id) ? `item ${it.id}` : `${where} item ${ii + 1}`;
       if (!it || typeof it !== "object") return p(at, "not an object");
       if (!isText(it.id) || !ID.test(it.id)) p(at, "id must be lowercase letters, digits and dashes");
       else if (ids.has(it.id)) p(at, "id is used twice");
       else ids.add(it.id);
       if (!isText(it.text)) p(at, "text is required");
-      if (it.steps !== undefined && (!Array.isArray(it.steps) || it.steps.some((x: unknown) => !isText(x)))) {
-        p(at, "steps must be a list of text");
-      }
+      checkItemFields(it, at);
       if (!ITEM_ORIGINS.includes(it.origin)) p(at, `origin must be one of ${ITEM_ORIGINS.join(", ")}`);
-      if (it.risk !== undefined && !["high", "medium", "low"].includes(it.risk)) p(at, "risk must be high, medium or low");
-      if (it.surface !== undefined && !SURFACES.includes(it.surface)) p(at, `surface must be one of ${SURFACES.join(", ")}`);
       if (it.status !== undefined && !STATUSES.includes(it.status)) p(at, `status must be one of ${STATUSES.join(", ")}`);
       if (it.note !== undefined && typeof it.note !== "string") p(at, "note must be text");
-      if (it.paths !== undefined && (!Array.isArray(it.paths) || it.paths.some((x: unknown) => !isText(x)))) {
-        p(at, "paths must be a list of git pathspecs (non-empty text)");
+      if (it.repo !== undefined && !isText(it.repo)) p(at, "repo must be text");
+      if (it.uses !== undefined && !textList(it.uses)) p(at, "uses must be a list of repo names");
+      const mc = it.master_candidate;
+      if (mc !== undefined && (!mc || typeof mc !== "object" || !isText(mc.area) || !isText(mc.reason))) {
+        p(at, "master_candidate needs area and reason");
+      }
+      if (mc !== undefined && it.origin === "master") {
+        p(at, "master_candidate is only for the run's own items; a master item is in the master file already");
       }
       const c = it.carried;
       if (c !== undefined) {
@@ -229,7 +284,8 @@ export function validateRun(raw: unknown, opts: ValidateOptions): string[] {
         if (!c || typeof c !== "object" || !isText(c.run) || !isText(c.branch) || typeof c.commit !== "string" || !SHA.test(c.commit) || !okPr) {
           p(at, "carried needs run, branch and the commit as a git sha");
         }
-        if (!release) p(at, "carried is only valid in a release run (one started with `init --since`)");
+        if (it.origin === "master") p(at, "a master item is never carried; it always runs fresh in this run");
+        else if (!release) p(at, "carried is only valid in a release run (one started with `init --since`)");
       }
       if (!Array.isArray(it.evidence)) return p(at, "evidence must be an array ([] when there is none)");
 
@@ -287,6 +343,7 @@ export function validateRun(raw: unknown, opts: ValidateOptions): string[] {
       }
     });
   });
+  if (Array.isArray(run.retired)) count += run.retired.length;
   if (count === 0) p("run", "no items: the reviewer has not written the checklist yet");
   return problems;
 }
@@ -334,6 +391,7 @@ const ORIGIN_LABEL: Record<ItemOrigin, string> = {
   review: "",
   "found-in-review": "Found in review",
   "found-while-verifying": "Found while verifying",
+  master: "Master",
 };
 
 /** Where a carried check came from, for people: "PR #7", or the branch without a PR. */
@@ -354,6 +412,8 @@ function runMeta(run: Run, repo?: string, pr?: number): string[] {
 }
 
 const POSITIONAL = /^\d+(\.\d+)*$/;
+/** Page state keys of the promotion group's ticks: `promote:<item id>`. */
+const PROMOTE = "promote:";
 
 /**
  * A run's page state keyed by item id. Before 1.2 the page keyed it by
@@ -363,10 +423,11 @@ const POSITIONAL = /^\d+(\.\d+)*$/;
  * (ids may be digits). Anything else is returned as it is.
  */
 export function pageStateForRun(run: Run, state: PageState): PageState {
-  const keys = Object.keys(state);
+  // Promotion ticks name no position: they neither decide how the rest is read nor get mapped.
+  const keys = Object.keys(state).filter((k) => !k.startsWith(PROMOTE));
   const ids = new Set(allRunItems(run).map((i) => i.id));
   if (!keys.length || !keys.every((k) => POSITIONAL.test(k)) || keys.some((k) => ids.has(k))) return state;
-  const out: PageState = {};
+  const out: PageState = Object.fromEntries(Object.entries(state).filter(([k]) => k.startsWith(PROMOTE)));
   for (const k of keys) {
     const [si, ii, ...rest] = k.split(".").map(Number);
     const id = rest.length ? undefined : run.sections[si]?.items[ii]?.id;
@@ -396,6 +457,7 @@ export function runToChecklist(run: Run, dir: string, head: string, opts: { repo
       ...(run.roles.separate ? [] : ["Roles run in one context: the reviewer was not independent of the implementer."]),
     ],
     notCovered: run.not_covered,
+    ...promoteList(run),
     ...(run.retired?.length ? { retired: run.retired.map((r) => ({ text: r.text, reason: r.reason })) } : {}),
     sections: run.sections.map((s) => ({
       heading: s.heading,
@@ -433,6 +495,17 @@ export function runToChecklist(run: Run, dir: string, head: string, opts: { repo
   };
 }
 
+/** The candidates still to promote; none in a run that points at no master file. */
+function promoteList(run: Run): Pick<Checklist, "promote"> {
+  if (!run.master && !run.master_ref) return {};
+  const promote = allRunItems(run).flatMap((it) =>
+    it.master_candidate && !run.promoted?.includes(it.id)
+      ? [{ id: it.id, text: it.text, area: it.master_candidate.area, reason: it.master_candidate.reason }]
+      : []
+  );
+  return promote.length ? { promote } : {};
+}
+
 function evidenceText(it: RunItem): string {
   return it.evidence.map((e) => {
     const head = `[${e.kind}, ${e.origin}, ${e.commit.slice(0, 7)}${e.dirty ? "+dirty" : ""}] ${e.summary}`;
@@ -462,6 +535,10 @@ export interface Report {
   repo?: string;
   head: string;
   headDirty: boolean;
+  /** A master run whose starting set is gone, so its check was weaker. */
+  startMissing?: boolean;
+  /** The master file as the report may name it: never an absolute path. */
+  masterFile?: string;
   items: ReportItem[];
   /** `carried` and `after_release` are only present when there are some, so other reports are unchanged. */
   counts: Record<Exclude<Bucket, "carried" | "after_release">, number> & {
@@ -478,11 +555,19 @@ export interface Report {
  * evidence that it works, their problem that it doesn't. Otherwise the
  * verifier's status decides, and anything not proven by running it
  * (covered, blocked, needs_human, never run) needs a person. An after-release
- * check waits in its own bucket, outside the go/no-go.
+ * check waits in its own bucket, outside the go/no-go. A master item whose
+ * repos are `blocked` (unknown, dirty or moved) is never passed.
  */
-export function buildReport(run: Run, state: PageState, head: string, headDirty: boolean, opts: { repo?: string } = {}): Report {
+export function buildReport(
+  run: Run,
+  state: PageState,
+  head: string,
+  headDirty: boolean,
+  opts: { repo?: string; root?: string; blocked?: (item: RunItem, tick?: { commit?: string }) => string[]; startMissing?: boolean } = {},
+): Report {
   const items: ReportItem[] = [];
   const byId = pageStateForRun(run, state);
+  let heldTicks = 0;
   for (const s of run.sections) {
     for (const item of s.items) {
       // The page stores each item under its id.
@@ -500,6 +585,13 @@ export function buildReport(run: Run, state: PageState, head: string, headDirty:
           : st === "fail" ? "failed" : st === "skip" ? "skipped" : st === "after_release" ? "after_release" : "needs_person";
         decidedBy = st ? `verifier: ${st}` : "not run";
       }
+      const tick = person?.done ? { ...(person.commit ? { commit: person.commit } : {}) } : undefined;
+      const held = bucket === "passed" ? opts.blocked?.(item, tick) ?? [] : [];
+      if (held.length) {
+        bucket = "needs_person";
+        if (person?.done) heldTicks++;
+        decidedBy = `${person?.done ? "person: checked" : decidedBy}, but ${held.map((h) => `repo ${h}`).join(", ")}`;
+      }
       items.push({
         item,
         section: s.heading,
@@ -516,6 +608,8 @@ export function buildReport(run: Run, state: PageState, head: string, headDirty:
     ...(opts.repo ? { repo: opts.repo } : {}),
     head,
     headDirty,
+    ...(opts.startMissing ? { startMissing: true } : {}),
+    ...(run.master ? { masterFile: shownPath(run.master.path, opts.root) } : {}),
     items,
     counts: {
       failed: count("failed"),
@@ -526,7 +620,8 @@ export function buildReport(run: Run, state: PageState, head: string, headDirty:
       ...(count("after_release") ? { after_release: count("after_release") } : {}),
       not_covered: run.not_covered.length,
       total: items.length,
-      person_checked: items.filter((i) => i.decidedBy.startsWith("person")).length,
+      // A tick held back by a blocked repo decided nothing.
+      person_checked: items.filter((i) => i.decidedBy.startsWith("person")).length - heldTicks,
     },
   };
 }
@@ -572,6 +667,32 @@ function reportLine(r: ReportItem, link: EvidenceLink): string {
   return parts.join("\n");
 }
 
+/** A path for a report others read: relative inside the repo at `root`, else the file name only. */
+function shownPath(path: string, root?: string): string {
+  const rel = root ? relative(root, path) : "";
+  return rel && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel) ? rel : basename(path);
+}
+
+/** The master checklist's own count, its file and the commits it ran against; nothing without one. */
+function masterLines(rep: Report): string[] {
+  const m = rep.run.master;
+  if (!m) return [];
+  const rows = rep.items.filter((i) => i.item.origin === "master");
+  const count = (b: Bucket) => rows.filter((i) => i.bucket === b).length;
+  const repos = Object.entries(m.repos).map(([name, r]) =>
+    r.commit ? `${name} \`${r.commit.slice(0, 7)}\`${r.dirty ? " (dirty)" : ""}` : `${name} unknown`
+  );
+  return [
+    `Master checklist (${m.app}): ${count("passed")} of ${rows.length} passed, ${count("failed")} failed, ${count("needs_person")} need a person.`,
+    "",
+    `Master file \`${rep.masterFile}\` (sha256 \`${m.sha256.slice(0, 12)}\`); repos: ${repos.join(", ")}`,
+    "",
+    ...(rep.startMissing
+      ? ["**Weaker check:** the master checklist's starting set is missing, so items were checked against run.json's own list of ids, not their starting wording.", ""]
+      : []),
+  ];
+}
+
 /** The one-page report, markdown. Every count comes from the run, never from an agent's prose. */
 export function reportMarkdown(rep: Report, link: EvidenceLink = () => undefined): string {
   const { run, counts: c } = rep;
@@ -589,6 +710,7 @@ export function reportMarkdown(rep: Report, link: EvidenceLink = () => undefined
       c.person_checked ? ` · ${c.person_checked} decided by a person` : ""
     }`,
     "",
+    ...masterLines(rep),
     `Run on ${commit} (branch \`${run.branch}\`)${rep.repo ? ` in ${rep.repo}` : ""}${headNote}. ${roles}${run.rounds ? ` ${run.rounds} verify round${run.rounds > 1 ? "s" : ""}.` : ""}`,
     "",
   ];
