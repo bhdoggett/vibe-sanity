@@ -1,6 +1,6 @@
 ---
 name: vibe-sanity
-description: Verify a finished change before it merges. A fresh-context reviewer writes a risk-ranked checklist of what could be broken, a separate verifier runs it and records evidence (HTTP exchanges, command output, recordings of web and Tauri apps), and the person ticks the rest on a local page. The tool rejects any pass or fail without evidence and reports what was not checked. Use when the work on a PR or branch is done and the user asks for a sanity check, manual tests, a test plan, "what should I test", or to verify or prove the change works before merging.
+description: Verify a finished change before it merges. A fresh-context reviewer writes a risk-ranked checklist of what could be broken, a separate verifier runs it and records evidence (HTTP exchanges, command output, recordings of web and Tauri apps), and the person ticks the rest on a local page. The tool rejects any pass or fail without evidence and reports what was not checked. Use when the work on a PR or branch is done and the user asks for a sanity check, manual tests, a test plan, "what should I test", or to verify or prove the change works before merging. Also use when the user asks for a master checklist (a curated pre-deploy list of the whole app's major functions): to start one, add to it, show it, or run it before a major deploy.
 ---
 
 # Vibe sanity
@@ -150,6 +150,10 @@ that. For an app in several repos:
   pass `--repo <name>=<dir>` to `init`.
 - In a repo that doesn't hold the file, `$CLI master link <path>` says where
   it is.
+
+**Showing the list**, when the person asks to see it: `$CLI master render
+--html` writes it as a page to `.vibe-sanity/master.html` and opens it. Its
+`intro` (the team's own paragraphs) and each item's `added.why` show there.
 
 **The first list**, when the person asks for one:
 

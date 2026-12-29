@@ -110,7 +110,8 @@ Claude Code:
 ```
 
 Then, when a PR's work is done, ask for "a sanity check before merging", or
-run `/vibe-sanity:vibe-sanity`.
+run `/vibe-sanity:vibe-sanity`. To start a checklist for the whole app, ask
+for "a master checklist for this app" (see [Master checklist](#master-checklist)).
 
 Other agents (Codex, Cursor, Gemini CLI, …): clone the repo and point the
 agent at `plugins/vibe-sanity/skills/vibe-sanity/SKILL.md`, or copy that
@@ -167,14 +168,56 @@ app, so a major deploy also catches what broke without anyone touching it. It
 is a JSON file, `vibe-sanity.master.json`, usually at the root of the app's
 main repo, and it can cover several repos.
 
-- When the file exists, the agent asks you each time whether to run it too. On
-  yes, its checks join the same run, page and report, and always run fresh.
-- A master check passes only when every repo it uses is checked out, clean and
-  unchanged since it was recorded.
-- To start the list, ask the agent for one: a fresh agent drafts it from your
-  repos, and you untick what to drop before anything is saved.
-- It grows from PR runs: checks of major functions are offered on the page,
-  and only the ones you tick are added.
+**Start one** by asking your agent for "a master checklist for this app"
+(name the other repos and where they are checked out, if the app has more
+than one). A fresh agent reads the code and drafts the list; the page opens
+with every check ticked, you untick what to drop, and only then is the file
+saved. Commit it so the team shares it, or keep it anywhere: other repos and
+machines find it with `master link`.
+
+**Use it** before a major deploy. When the file exists, the agent asks you
+each time whether to run it too. On yes, its checks join the same run, page
+and report as the PR's own, and always run fresh: nothing passed earlier
+counts. A master check passes only when every repo it uses is checked out,
+clean and unchanged since it was recorded.
+
+**Grow it** from PR runs: the reviewer offers checks of major functions under
+"Promote to master checklist" on the page, and only the ones you tick are
+added, each with the date, the PR it came from and why. You can also add one
+by hand (`master add ... --why "<reason>"`) or edit the file.
+
+**See it** as a page with `master render --html`: a "Master sanity checklist"
+badge, when the file last changed, the number of checks, and under each check
+when it was added, from where and why. Write your team's own text at the top
+of that page (when you run it, who to ask, test logins) as an `intro` list of
+paragraphs in the file:
+
+```json
+{
+  "schema_version": 1,
+  "app": "Crumb",
+  "intro": ["Run before every Friday deploy.", "Test logins: team vault, **Crumb staging**."],
+  "repos": [{ "name": "web", "remote": "git@github.com:acme/crumb-web.git" }],
+  "areas": [
+    {
+      "heading": "Ordering",
+      "items": [
+        {
+          "id": "checkout-test-card",
+          "text": "An order paid with the test card is charged once and shows as Confirmed",
+          "steps": ["Add two items to the cart", "Pay with the test card", "Open My orders"],
+          "surface": "ui",
+          "risk": "high",
+          "added": { "on": "2026-12-28", "from": "web-gift-cards-a1b2c3d", "pr": 42, "why": "Gift cards are now a core way to pay" }
+        }
+      ]
+    }
+  ]
+}
+```
+
+`master list`, `master validate` and `master render` (markdown) work on it
+from the command line too.
 
 ## Trust limits and privacy
 
