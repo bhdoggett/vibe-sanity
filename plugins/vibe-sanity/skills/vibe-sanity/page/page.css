@@ -361,7 +361,8 @@ li.skipped > .row label span { color: var(--muted); font-style: italic; }
 li.problem > .row label span { color: var(--ink); }
 
 /* Problem, Skip, Note: shown on the current test, on hover, and while one is on. */
-.actions { display: flex; gap: 2px; flex: none; opacity: 0; transition: opacity .15s; }
+/* Centred on the check, so they don't read as the end of its first line when the text wraps. */
+.actions { display: flex; gap: 2px; flex: none; align-self: center; margin-left: 16px; opacity: 0; transition: opacity .15s; }
 li:hover > .row .actions, li.current > .row .actions, li:focus-within > .row .actions { opacity: 1; }
 @media (hover: none) { .actions { opacity: 1; } }
 .actions button { font-size: 12px; padding: 2px 8px; }
@@ -504,7 +505,7 @@ li.flash > .row { animation: flash 1.6s ease-out; border-radius: 8px; }
   h1 { font-size: 22px; }
   /* No room beside the test: its actions open below it once it is tapped. */
   .row { flex-wrap: wrap; }
-  .actions { display: none; width: 100%; padding-left: 38px; opacity: 1; }
+  .actions { display: none; width: 100%; margin-left: 0; padding-left: 38px; opacity: 1; }
   li.current > .row .actions, li:focus-within > .row .actions, li.problem > .row .actions,
   li.skipped > .row .actions, li .actions:has(.has-note) { display: flex; }
   .agent, textarea.note { margin-left: 30px; width: calc(100% - 30px); }

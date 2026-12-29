@@ -444,3 +444,7 @@ test("Not covered entries get a cover toggle only on a page that can hand them o
   assertStringIncludes(html, "Narrow &lt;b&gt;");
   assertEquals(renderHtml(list, { served: true }).includes('<li data-cover='), false);
 });
+
+test("a check's actions are centred beside its text, so they don't read as the end of a wrapped first line", () => {
+  assert.match(renderHtml(parseChecklist("# T\n## A\n- a\n")), /\.actions \{[^}]*align-self: center;[^}]*margin-left: 16px;/);
+});
