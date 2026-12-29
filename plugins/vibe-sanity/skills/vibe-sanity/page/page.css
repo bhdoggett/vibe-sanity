@@ -210,6 +210,27 @@ main { max-width: 860px; margin: 0 auto; padding: 22px 24px 120px; }
 .not-covered ul, .retired ul { list-style: disc; margin: 6px 0 0; padding-left: 20px; }
 .not-covered li::before, .retired li::before { content: none; }
 .not-covered li, .retired li { margin: 0 0 4px; }
+.not-covered .cover-count { margin-left: 10px; color: var(--covered); }
+.not-covered ul.coverable { list-style: none; padding-left: 0; }
+.coverable li { display: flex; align-items: flex-start; gap: 10px; margin: 0 0 6px; }
+.coverable li > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+/* One width for both labels, so the text beside it doesn't move. */
+.cover-toggle { flex: none; width: 84px; font-size: 12px; padding: 2px 0; text-align: center; border-color: var(--line); }
+.cover-toggle[aria-pressed="true"] { color: var(--on-accent); background: var(--covered); }
+.cover-note[hidden] { display: none; }
+.cover-note {
+  display: block;
+  width: 100%;
+  min-height: 44px;
+  margin: 6px 0;
+  padding: 6px 10px;
+  background: var(--paper);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font: inherit;
+  resize: vertical;
+}
 
 /* Candidates for the master checklist, after the sections. */
 .promote { margin: 30px 0 0; }

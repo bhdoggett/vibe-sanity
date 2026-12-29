@@ -107,6 +107,17 @@ on every change, from the run.json as it is then. A person's tick decides
 its check in the report; marks the page filled in from the verifier's
 statuses don't.
 
+The person can mark entries under **Not covered** with "Cover this", with a
+note. They are not checks yet, so they change no count. When serving ends,
+the log lists them under `Requested, not covered yet`, and so does the
+report. Then:
+
+1. Send the reviewer back with those entries and notes, to turn each into an
+   item and remove it from `not_covered` (`roles/reviewer.md`, section 2).
+2. Send the verifier the new ids, and increase `rounds` in `run.json`. Fix
+   failures as in section 4; this round doesn't count toward its limit.
+3. Serve the run again and give the person the URL. Their earlier ticks stay.
+
 A run keeps the same URL each time it is served (another port only when that
 one is taken). If the server has stopped, the page says so and keeps the
 ticks in the browser: serve the run again and reload the page to save them.

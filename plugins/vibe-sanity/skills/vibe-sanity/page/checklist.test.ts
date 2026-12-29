@@ -8,6 +8,7 @@ const assertThrows = (fn: () => unknown, _type?: unknown, message?: string) =>
 import {
   applyResults,
   countItems,
+  coverKey,
   inline,
   itemIndex,
   mediaPaths,
@@ -431,4 +432,15 @@ test("the list badge has its own class, so the agent's status badge keeps its lo
   const css = readFileSync(new URL("./page.css", import.meta.url), "utf8");
   assert.doesNotMatch(css, /^\.badge\s*\{/m);
   assert.match(css, /^\.list-badge\s*\{/m);
+});
+
+test("Not covered entries get a cover toggle only on a page that can hand them over", () => {
+  const list = { ...parseChecklist("# T\n## A\n- a\n"), notCovered: ["Dark `theme`", "Narrow <b>"] };
+  const html = renderHtml({ ...list, coverable: true }, { served: true });
+  assertEquals(html.match(/<li data-cover="cover:[0-9a-f]{16}"/g)?.length, 2);
+  assertStringIncludes(html, `data-cover="${coverKey("Narrow <b>")}"`);
+  assertStringIncludes(html, ">Cover this</button>");
+  assertStringIncludes(html, "Dark <code>theme</code>");
+  assertStringIncludes(html, "Narrow &lt;b&gt;");
+  assertEquals(renderHtml(list, { served: true }).includes('<li data-cover='), false);
 });
